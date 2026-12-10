@@ -77,6 +77,22 @@ public static class Sessions
 
     public static string Root => Path.Combine(AgentDir, "sessions");
 
+    /// LoadCore 只读取 Root/&lt;工作区&gt;/*.jsonl。Root 下的其他内容（如 permission-forwarding 心跳文件）
+    /// 频繁重写，不能触发全量重扫。relativePath 为相对 Root 的路径；为空时无法判断，按相关处理。
+    public static bool AffectsScan(WatcherChangeTypes change, string? relativePath)
+    {
+        if (string.IsNullOrEmpty(relativePath)) return true;
+        var parts = relativePath.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar },
+            StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length switch
+        {
+            // 工作区目录的增删改名；目录 LastWrite 变化只是子项写入的回声，由第二层事件覆盖。
+            1 => change != WatcherChangeTypes.Changed,
+            2 => parts[1].EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase),
+            _ => false,
+        };
+    }
+
     public static List<WorkspaceItem> Load()
     {
         lock (Sync) return LoadCore();

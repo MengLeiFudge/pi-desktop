@@ -126,6 +126,22 @@ internal static class Native
     public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
 
     [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsZoomed(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetCapture();
+
+    public const int SM_CYSIZEFRAME = 33;
+    public const int SM_CXPADDEDBORDER = 92;
+
+    [DllImport("user32.dll")]
+    public static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetricsForDpi(int index, uint dpi);
+
+    [DllImport("user32.dll")]
     public static extern bool AttachThreadInput(uint from, uint to, bool attach);
 
     [DllImport("user32.dll")]
@@ -538,6 +554,13 @@ internal sealed class TerminalHost : HwndHost
     private readonly DispatcherTimer _attachTimer = new() { Interval = TimeSpan.FromMilliseconds(25) };
     private static readonly bool TraceFocus = Environment.GetEnvironmentVariable("PI_DESK_TRACE_FOCUS") == "1";
     private readonly DispatcherTimer _alignmentTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    // 连续改尺寸时 WT 只在停顿后同步一次，见 ResizeActive。
+    private static readonly TimeSpan TerminalResizeQuiet = TimeSpan.FromMilliseconds(150);
+    private readonly DispatcherTimer _terminalResizeTimer = new() { Interval = TerminalResizeQuiet };
+    private long _lastTerminalResizeMs;
+    // 用户拖动窗口边框期间（系统缩放循环内）不同步 WT 尺寸，松手后一次到位，见 SetInteractiveResize。
+    private bool _interactiveResize;
+    private readonly ResizeGrips _resizeGrips;
     private int _alignmentTicks;
     private TerminalWindow? _active;
     private bool _hostMinimized;
@@ -552,6 +575,7 @@ internal sealed class TerminalHost : HwndHost
 
     public TerminalHost()
     {
+        _resizeGrips = new ResizeGrips(() => FocusActive());
         Focusable = true;
         Visibility = Visibility.Hidden;
         _attachTimer.Tick += (_, _) => AttachWindows();
@@ -563,6 +587,11 @@ internal sealed class TerminalHost : HwndHost
             if (++_alignmentTicks >= (_active?.NeedsInitialFocus == true ? 24 : 6)) _alignmentTimer.Stop();
         };
         SizeChanged += (_, _) => ResizeActive();
+        _terminalResizeTimer.Tick += (_, _) =>
+        {
+            _terminalResizeTimer.Stop();
+            ResizeActive(immediate: true);
+        };
     }
 
     protected override HandleRef BuildWindowCore(HandleRef hwndParent)
@@ -578,6 +607,7 @@ internal sealed class TerminalHost : HwndHost
         if (CloseAllOnExit) Shutdown(clearDetached: true);
         else DetachAll(_active?.Key);
         _surface = IntPtr.Zero;
+        _resizeGrips.Reset();
         Native.DestroyWindow(hwnd.Handle);
     }
 
@@ -737,7 +767,10 @@ internal sealed class TerminalHost : HwndHost
         Dispatcher.BeginInvoke(() => StartFailed?.Invoke(window.Key, message));
     }
 
-    private void ResizeActive()
+    /// immediate=false 时节流 WT 的尺寸同步：首次立即生效，连续变化期间推迟到停顿 TerminalResizeQuiet 后。
+    /// 嵌入后 PiDesk 与 WT 的输入队列相连，SWP_ASYNCWINDOWPOS 不再异步，每次改尺寸 UI 线程都要等 WT
+    /// 完成布局（实测约 40 ms），WT 还会把新尺寸传给 ConPTY 让 Pi 整屏重排。拖动缩放时逐像素同步会严重卡顿。
+    private void ResizeActive(bool immediate = false)
     {
         if (_active is not { Handle: var hwnd, Container: var container }
             || hwnd == IntPtr.Zero || container == IntPtr.Zero || _surface == IntPtr.Zero) return;
@@ -747,13 +780,69 @@ internal sealed class TerminalHost : HwndHost
         var height = area.Bottom - area.Top;
         if (width <= 0 || height <= 0) return;
 
+        _resizeGrips.Update(_surface, width, height, ResizeGripThickness(area), WtTopResizeBand());
         const uint flags = Native.SWP_NOZORDER | Native.SWP_NOACTIVATE;
         if (!Native.GetWindowRect(container, out var containerRect) || !SameBounds(containerRect, area))
             Native.SetWindowPos(container, IntPtr.Zero, 0, 0, width, height, flags);
 
+        if (Native.GetWindowRect(hwnd, out var actual) && SameBounds(actual, area)) return;
+
+        var now = Environment.TickCount64;
+        if (!immediate && _interactiveResize)
+        {
+            // 拖动中鼠标稍一停顿就会触发节流后的同步，Pi 随之整屏重排，文字反复跳动；改为松手后一次同步。
+            _terminalResizeTimer.Stop();
+            return;
+        }
+        if (!immediate && (_terminalResizeTimer.IsEnabled || now - _lastTerminalResizeMs < (long)TerminalResizeQuiet.TotalMilliseconds))
+        {
+            // 重新计时：持续变化时一直推迟，停顿或松手后由定时器补一次最终尺寸。
+            _terminalResizeTimer.Stop();
+            _terminalResizeTimer.Start();
+            return;
+        }
+        _terminalResizeTimer.Stop();
+        _lastTerminalResizeMs = now;
         // WT 启动时可能自行改动位置。跨进程用 SWP_ASYNCWINDOWPOS 避免在 RDP 下同步等待造成 UI 死锁。
-        if (!Native.GetWindowRect(hwnd, out var actual) || !SameBounds(actual, area))
-            Native.SetWindowPos(hwnd, IntPtr.Zero, 0, 0, width, height, flags | Native.SWP_ASYNCWINDOWPOS);
+        Native.SetWindowPos(hwnd, IntPtr.Zero, 0, 0, width, height, flags | Native.SWP_ASYNCWINDOWPOS);
+    }
+
+    /// 未最大化时，终端区贴着窗口外边的各边需要 WindowChrome 调整边框宽度的抓手，见 ResizeGrips。
+    private Native.RECT ResizeGripThickness(Native.RECT area)
+    {
+        var root = Native.GetAncestor(_surface, Native.GA_ROOT);
+        if (root == IntPtr.Zero || Native.IsZoomed(root) || !Native.GetWindowRect(root, out var outer)
+            || Window.GetWindow(this) is not { } window
+            || System.Windows.Shell.WindowChrome.GetWindowChrome(window) is not { } chrome)
+            return default;
+
+        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
+        var border = chrome.ResizeBorderThickness;
+        static int Grip(double dip, double scale, int gap) => Math.Max(0, (int)Math.Ceiling(dip * scale) - gap);
+        return new Native.RECT
+        {
+            Left = Grip(border.Left, dpi.DpiScaleX, area.Left - outer.Left),
+            Top = Grip(border.Top, dpi.DpiScaleY, area.Top - outer.Top),
+            Right = Grip(border.Right, dpi.DpiScaleX, outer.Right - area.Right),
+            Bottom = Grip(border.Bottom, dpi.DpiScaleY, outer.Bottom - area.Bottom),
+        };
+    }
+
+    /// WT 把自身顶部这么高的一条报告为 HTTOP（与其 NonClientIslandWindow 的缩放把手高度相同），
+    /// 嵌入后也不例外，需要用顶边挡板盖住。
+    private int WtTopResizeBand()
+    {
+        var dpi = Native.GetDpiForWindow(_surface);
+        if (dpi == 0) return 0;
+        return Native.GetSystemMetricsForDpi(Native.SM_CYSIZEFRAME, dpi) + Native.GetSystemMetricsForDpi(Native.SM_CXPADDEDBORDER, dpi);
+    }
+
+    /// 由主窗口在 WM_ENTERSIZEMOVE / WM_EXITSIZEMOVE 时调用。结束时立即把 WT 对齐到最终尺寸。
+    public void SetInteractiveResize(bool active)
+    {
+        if (_interactiveResize == active) return;
+        _interactiveResize = active;
+        if (!active) ResizeActive(immediate: true);
     }
 
     private static bool SameBounds(Native.RECT a, Native.RECT b) =>
@@ -806,6 +895,11 @@ internal sealed class TerminalHost : HwndHost
             or System.Windows.Controls.ContextMenu)
             return false;
 
+        // 用户正拖着侧栏分隔条等控件时不抢焦点：跨线程 SetFocus 会让本线程丢掉鼠标捕获，拖动随之被取消。
+        // 返回 false 让复核定时器稍后重试，松手后再把焦点交还终端。
+        if (Mouse.Captured is not null || Native.GetCapture() != IntPtr.Zero)
+            return false;
+
         var thread = Native.GetWindowThreadProcessId(_surface, out _);
         var terminalThread = Native.GetWindowThreadProcessId(hwnd, out _);
         if (thread == 0 || terminalThread == 0)
@@ -846,9 +940,11 @@ internal sealed class TerminalHost : HwndHost
         if (_active is not { Handle: var hwnd, Container: var container }
             || hwnd == IntPtr.Zero || container == IntPtr.Zero) return;
         Visibility = Visibility.Visible;
-        ResizeActive();
+        // 切换标签前必须先把新终端对齐到当前尺寸，否则显示时会闪出旧尺寸。
+        ResizeActive(immediate: true);
         const uint flags = Native.SWP_NOSIZE | Native.SWP_NOMOVE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW;
         Native.SetWindowPos(container, IntPtr.Zero, 0, 0, 0, 0, flags);
+        _resizeGrips.Raise();
         _alignmentTicks = 0;
         _alignmentTimer.Start();
         FocusActive();

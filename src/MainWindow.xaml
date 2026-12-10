@@ -500,7 +500,8 @@
       </DockPanel>
 
       <GridSplitter x:Name="Splitter" Grid.Column="1" Style="{StaticResource SideSplitter}"
-                    HorizontalAlignment="Stretch" ResizeBehavior="PreviousAndNext" />
+                    HorizontalAlignment="Stretch" ResizeBehavior="PreviousAndNext"
+                    DragCompleted="OnSplitterDragCompleted" />
 
       <Grid Grid.Column="2" Background="{StaticResource BgBase}">
         <local:TerminalHost x:Name="Terminal" Margin="0" />

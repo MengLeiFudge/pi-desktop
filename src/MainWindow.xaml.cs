@@ -258,6 +258,8 @@ public partial class MainWindow : Window
     private const int DwmNcRenderingPolicy = 2;
     private const int DwmNcRenderingEnabled = 2;
     private const int WmNcCalcSize = 0x0083;
+    private const int WmEnterSizeMove = 0x0231;
+    private const int WmExitSizeMove = 0x0232;
     private const int WmNcHitTest = 0x0084;
     private const int WmNcMouseMove = 0x00A0;
     private const int WmNcLButtonDown = 0x00A1;
@@ -289,6 +291,9 @@ public partial class MainWindow : Window
 
     [DllImport("user32.dll")]
     private static extern int GetSystemMetricsForDpi(int index, uint dpi);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
 
     private readonly DispatcherTimer _refresh = new() { Interval = TerminalSyncInterval };
     private readonly DispatcherTimer _watchDebounce = new() { Interval = TimeSpan.FromMilliseconds(600) };
@@ -330,6 +335,8 @@ public partial class MainWindow : Window
     private Point? _dragStart;
     private bool _isDragging;
     private bool _maximizePressed;
+    // Win11 上由 WindowChromeHook 自行计算最大化时的客户区，不再用 WindowLayout.Margin 补偿屏幕外的边框。
+    private bool _hookOwnsMaximizedFrame;
     private bool _loadingSessions;
     private bool _pollAgain;
     private bool _showArchived;
@@ -436,6 +443,10 @@ public partial class MainWindow : Window
         Terminal.SuspendFocusRecovery();
     }
 
+    // 拖完侧栏分隔条后把键盘焦点交还终端，而不是留在分隔条上。
+    private void OnSplitterDragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e) =>
+        RestoreTerminalFocus();
+
     private void RestoreTerminalFocus()
     {
         CancelPendingFocusRestore();
@@ -456,6 +467,7 @@ public partial class MainWindow : Window
     {
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) return;
+        HwndSource.FromHwnd(hwnd)?.AddHook(SizeMoveHook);
 
         var dark = 1;
         Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
@@ -475,10 +487,23 @@ public partial class MainWindow : Window
             Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_BORDER_COLOR, ref borderColor, sizeof(int));
             // 后注册的钩子先于 WindowChrome 处理最大化按钮的命中测试。
             HwndSource.FromHwnd(hwnd)?.AddHook(WindowChromeHook);
+            _hookOwnsMaximizedFrame = true;
+            // GlassFrameThickness 为 0 时 WindowChrome 每次改尺寸都会 SetWindowRgn：带窗口区域的顶层窗口
+            // 不再由 DWM 绘制边框，缩放时会露出经典样式边框，并整窗重绘拖慢缩放。非 0 时改用 DWM 扩展边框，
+            // 不设窗口区域；底部 1 像素被不透明背景覆盖，不可见。
+            if (System.Windows.Shell.WindowChrome.GetWindowChrome(this) is { } chrome)
+                chrome.GlassFrameThickness = new Thickness(0, 0, 0, 1);
             Native.SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, Native.SWP_FRAMECHANGED |
                 Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
         }
         UpdateWindowInsets(VisualTreeHelper.GetDpi(this));
+    }
+
+    private IntPtr SizeMoveHook(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (message == WmEnterSizeMove) Terminal.SetInteractiveResize(true);
+        else if (message == WmExitSizeMove) Terminal.SetInteractiveResize(false);
+        return IntPtr.Zero;
     }
 
     private void ApplyWindowCorners(IntPtr hwnd)
@@ -492,11 +517,27 @@ public partial class MainWindow : Window
 
     private IntPtr WindowChromeHook(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (message == WmNcCalcSize && (Native.GetWindowLong(hwnd, Native.GWL_STYLE) & WsMaximize) == 0)
+        if (message == WmNcCalcSize)
         {
-            // 常态保留底部一个物理像素的非客户区，让 DWM 绘制原生窗口阴影。
             var bounds = Marshal.PtrToStructure<Native.RECT>(lParam);
-            bounds.Bottom -= 1;
+            if ((Native.GetWindowLong(hwnd, Native.GWL_STYLE) & WsMaximize) == 0)
+            {
+                // 常态客户区与窗口左上角重合，只在底部保留一个物理像素的非客户区让 DWM 绘制原生窗口阴影。
+                // 不保留左右下的系统边框：客户区相对窗口偏移后，DWM 缩放时合成跨进程的 WT 内容会左右跳动。
+                bounds.Bottom -= 1;
+            }
+            else
+            {
+                // 最大化时窗口四周超出屏幕一圈调整边框。把这圈算作非客户区交给 DWM 裁剪，
+                // 否则没有窗口区域裁剪时，客户区会渗到相邻显示器。
+                var dpi = GetDpiForWindow(hwnd);
+                var x = GetSystemMetricsForDpi(SmCxSizeFrame, dpi) + GetSystemMetricsForDpi(SmCxPaddedBorder, dpi);
+                var y = GetSystemMetricsForDpi(SmCySizeFrame, dpi) + GetSystemMetricsForDpi(SmCxPaddedBorder, dpi);
+                bounds.Left += x;
+                bounds.Right -= x;
+                bounds.Top += y;
+                bounds.Bottom -= y;
+            }
             Marshal.StructureToPtr(bounds, lParam, false);
             handled = true;
             return wParam == IntPtr.Zero ? IntPtr.Zero : new IntPtr(WvrRedraw);
@@ -563,7 +604,7 @@ public partial class MainWindow : Window
 
     private void UpdateWindowInsets(DpiScale dpi)
     {
-        if (WindowState != WindowState.Maximized)
+        if (WindowState != WindowState.Maximized || _hookOwnsMaximizedFrame)
         {
             WindowLayout.Margin = new Thickness(0);
             return;
@@ -838,8 +879,16 @@ public partial class MainWindow : Window
                 NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size,
                 EnableRaisingEvents = true,
             };
-            FileSystemEventHandler onChanged = (_, _) => ScheduleWatchRefresh();
-            RenamedEventHandler onRenamed = (_, _) => ScheduleWatchRefresh();
+            FileSystemEventHandler onChanged = (_, e) =>
+            {
+                if (Sessions.AffectsScan(e.ChangeType, e.Name)) ScheduleWatchRefresh();
+            };
+            // 原子写入以临时文件改名为 .jsonl 落盘，新旧名任一相关都要重扫。
+            RenamedEventHandler onRenamed = (_, e) =>
+            {
+                if (Sessions.AffectsScan(e.ChangeType, e.Name) || Sessions.AffectsScan(e.ChangeType, e.OldName))
+                    ScheduleWatchRefresh();
+            };
             watcher.Created += onChanged;
             watcher.Changed += onChanged;
             watcher.Deleted += onChanged;
