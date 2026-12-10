@@ -7,7 +7,7 @@
         Icon="/resources/app.ico"
         Background="{StaticResource BgBase}"
         Foreground="{StaticResource Text}"
-        FontFamily="Segoe UI Variable Text, Segoe UI, Microsoft YaHei" FontSize="16"
+        FontFamily="Segoe UI Variable Text, Segoe UI, Microsoft YaHei" FontSize="14"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Ideal"
@@ -24,7 +24,7 @@
   <Window.Resources>
     <Geometry x:Key="SidebarIcon">M 2,3.5 H 14 V 12.5 H 2 Z M 6,3.5 V 12.5</Geometry>
     <Geometry x:Key="RefreshIcon">M 13.5,3 V 6.5 H 10 M 13.4,6.5 A 5.5,5.5 0 1 0 13.2,10.1</Geometry>
-    <Geometry x:Key="StopIcon">M 4,4 H 12 V 12 H 4 Z</Geometry>
+    <Geometry x:Key="StopIcon">M 6,4.5 H 10 A 1.5,1.5 0 0 1 11.5,6 V 10 A 1.5,1.5 0 0 1 10,11.5 H 6 A 1.5,1.5 0 0 1 4.5,10 V 6 A 1.5,1.5 0 0 1 6,4.5 Z</Geometry>
     <Geometry x:Key="MoreIcon">M 3,8 A 0.75,0.75 0 1 1 3,7.99 Z M 8,8 A 0.75,0.75 0 1 1 8,7.99 Z M 13,8 A 0.75,0.75 0 1 1 13,7.99 Z</Geometry>
     <Geometry x:Key="MinimizeIcon">M 3.5,8 H 12.5</Geometry>
     <Geometry x:Key="MaximizeIcon">M 3.5,3.5 H 12.5 V 12.5 H 3.5 Z</Geometry>
@@ -79,8 +79,7 @@
 
     <Style x:Key="SectionTitle" TargetType="TextBlock">
       <Setter Property="Foreground" Value="{StaticResource Faint}" />
-      <Setter Property="FontSize" Value="14" />
-      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="FontSize" Value="12" />
       <Setter Property="VerticalAlignment" Value="Center" />
       <Setter Property="Margin" Value="8,0,0,0" />
     </Style>
@@ -95,14 +94,29 @@
       <MenuItem Header="永久删除会话…" Click="OnSessionMenuDelete" />
     </ContextMenu>
 
+    <!-- 工作区只是按目录分组的会话，删除和归档只处理会话记录，不碰项目文件夹本身。 -->
+    <ContextMenu x:Key="WorkspaceContextMenu" Opened="OnWorkspaceContextMenuOpened">
+      <MenuItem Tag="NeedsFolder" Header="新建会话" Click="OnWorkspaceMenuNew" />
+      <MenuItem Tag="NeedsFolder" Header="打开终端" Click="OnWorkspaceMenuShell" />
+      <Separator />
+      <MenuItem Tag="NeedsFolder" Header="在资源管理器中打开" Click="OnWorkspaceMenuReveal" />
+      <MenuItem Header="复制文件夹路径" Click="OnWorkspaceMenuCopyPath" />
+      <Separator />
+      <MenuItem Tag="ToggleArchive" Header="归档整个工作区" Click="OnWorkspaceMenuArchive" />
+      <MenuItem Tag="Delete" Header="永久删除工作区的全部会话…" Click="OnWorkspaceMenuDelete" />
+    </ContextMenu>
+
+    <!-- 12px 数字的字形落在行框偏下的位置，比旁边的状态圆点低约 1px，上移后与圆点同心。 -->
+    <TranslateTransform x:Key="CountNudge" Y="-1" />
+
     <DataTemplate DataType="{x:Type local:WorkspaceRowVm}">
       <Border BorderThickness="0" AllowDrop="True" DataContextChanged="OnWorkspaceRowChanged"
               DragOver="OnWorkspaceDragOver" DragLeave="OnWorkspaceDragLeave" Drop="OnWorkspaceDrop">
-        <Border x:Name="WsRow" Height="35" Margin="0,5,0,1" CornerRadius="6" Background="Transparent"
-                Cursor="Hand" ToolTip="{Binding Cwd}"
+        <Border x:Name="WsRow" Height="32" Margin="0,4,0,2" CornerRadius="6" Background="Transparent"
+                Cursor="Hand" ToolTip="{Binding ToolTip}" ContextMenu="{StaticResource WorkspaceContextMenu}"
                 PreviewMouseLeftButtonDown="OnWorkspaceMouseDown" MouseMove="OnWorkspaceMouseMove"
                 MouseLeftButtonUp="OnWorkspaceClick">
-          <Grid Margin="8,0,5,0">
+          <Grid Margin="8,0,0,0">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="14" />
               <ColumnDefinition Width="19" />
@@ -114,40 +128,63 @@
             <Path Grid.Column="1" Style="{StaticResource IconStroke}" Width="14" Height="14"
                   Data="{StaticResource FolderIcon}" VerticalAlignment="Center" HorizontalAlignment="Left" />
             <TextBlock x:Name="WorkspaceCaption" Grid.Column="2" Text="{Binding Name}"
-                       FontSize="15.5" Foreground="{StaticResource Muted}" VerticalAlignment="Center"
-                       Margin="0,0,5,0" TextTrimming="CharacterEllipsis" />
-            <Grid Grid.Column="3" VerticalAlignment="Center">
-              <StackPanel x:Name="WorkspaceCounts" Orientation="Horizontal" HorizontalAlignment="Right"
-                          VerticalAlignment="Center" Margin="0,0,3,0" IsHitTestVisible="False"
-                          TextElement.FontSize="14">
-                <TextBlock Text="{Binding Counts.Run}" Foreground="{StaticResource Muted}"
-                           Typography.NumeralAlignment="Tabular" />
-                <TextBlock Text="/" Foreground="{StaticResource Faint}" Margin="2,0" />
-                <TextBlock Text="{Binding Counts.Open}" Foreground="{StaticResource Muted}"
-                           Typography.NumeralAlignment="Tabular" />
+                       Foreground="{StaticResource Muted}" VerticalAlignment="Center"
+                       Margin="0,0,8,0" TextTrimming="CharacterEllipsis" />
+            <!-- 按状态分组计数，圆点颜色与会话行状态点一致：蓝 = 处理中，绿 = 空闲；为 0 的组不显示。含义写在行的悬停提示里。 -->
+            <StackPanel x:Name="WorkspaceCounts" Grid.Column="3" Orientation="Horizontal" HorizontalAlignment="Right"
+                        VerticalAlignment="Center" Margin="0,0,9,0" IsHitTestVisible="False"
+                        TextElement.FontSize="12" Visibility="Collapsed">
+              <StackPanel x:Name="RunCounts" Orientation="Horizontal" Visibility="Collapsed">
+                <Ellipse Width="6" Height="6" Fill="{StaticResource Accent}" VerticalAlignment="Center" Margin="0,0,4,0" />
+                <TextBlock Text="{Binding Counts.Run}" Foreground="{StaticResource Accent}"
+                           Typography.NumeralAlignment="Tabular" RenderTransform="{StaticResource CountNudge}" />
               </StackPanel>
-              <StackPanel x:Name="WorkspaceActions" Orientation="Horizontal" HorizontalAlignment="Right"
-                          Opacity="0" IsHitTestVisible="False">
+              <StackPanel x:Name="IdleCounts" Orientation="Horizontal" Visibility="Collapsed">
+                <Ellipse Width="6" Height="6" Fill="{StaticResource OkBright}" VerticalAlignment="Center" Margin="0,0,4,0" />
+                <TextBlock Text="{Binding Counts.Idle}" Foreground="{StaticResource Muted}"
+                           Typography.NumeralAlignment="Tabular" RenderTransform="{StaticResource CountNudge}" />
+              </StackPanel>
+            </StackPanel>
+            <!-- 悬停按钮浮在名称末尾之上，不占列宽：常驻占位会让名称平白少一截。底色跟随行背景，盖住下面的文字。 -->
+            <Border x:Name="WorkspaceActions" Grid.Column="2" Grid.ColumnSpan="2" HorizontalAlignment="Right"
+                    VerticalAlignment="Center" Padding="4,0,0,0" Visibility="Collapsed"
+                    Background="{Binding Background, ElementName=WsRow}">
+              <StackPanel Orientation="Horizontal">
                 <Button Style="{StaticResource RowAction}" Content="{StaticResource ShellIcon}"
                         ToolTip="在此工作区打开普通终端" Click="OnWorkspaceShell" />
                 <Button Style="{StaticResource RowAction}" Content="{StaticResource PlusIcon}"
                         ToolTip="在此工作区新建会话" Click="OnWorkspaceNew" />
               </StackPanel>
-            </Grid>
+            </Border>
           </Grid>
         </Border>
       </Border>
       <DataTemplate.Triggers>
+        <DataTrigger Binding="{Binding Counts.HasOpen}" Value="True">
+          <Setter TargetName="WorkspaceCounts" Property="Visibility" Value="Visible" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Counts.HasRun}" Value="True">
+          <Setter TargetName="RunCounts" Property="Visibility" Value="Visible" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Counts.HasIdle}" Value="True">
+          <Setter TargetName="IdleCounts" Property="Visibility" Value="Visible" />
+        </DataTrigger>
+        <MultiDataTrigger>
+          <MultiDataTrigger.Conditions>
+            <Condition Binding="{Binding Counts.HasRun}" Value="True" />
+            <Condition Binding="{Binding Counts.HasIdle}" Value="True" />
+          </MultiDataTrigger.Conditions>
+          <Setter TargetName="IdleCounts" Property="Margin" Value="8,0,0,0" />
+        </MultiDataTrigger>
         <Trigger SourceName="WsRow" Property="IsMouseOver" Value="True">
           <Setter TargetName="WsRow" Property="Background" Value="{StaticResource Layer}" />
           <Setter TargetName="WorkspaceCaption" Property="Foreground" Value="{StaticResource Text}" />
           <Setter TargetName="WorkspaceCounts" Property="Opacity" Value="0" />
-          <Setter TargetName="WorkspaceActions" Property="Opacity" Value="1" />
-          <Setter TargetName="WorkspaceActions" Property="IsHitTestVisible" Value="True" />
+          <Setter TargetName="WorkspaceActions" Property="Visibility" Value="Visible" />
         </Trigger>
         <Trigger SourceName="WsRow" Property="IsKeyboardFocusWithin" Value="True">
           <Setter TargetName="WorkspaceCounts" Property="Opacity" Value="0" />
-          <Setter TargetName="WorkspaceActions" Property="Opacity" Value="1" />
+          <Setter TargetName="WorkspaceActions" Property="Visibility" Value="Visible" />
         </Trigger>
         <DataTrigger Binding="{Binding Active}" Value="True">
           <Setter TargetName="WsRow" Property="Background" Value="{StaticResource Sel}" />
@@ -158,7 +195,7 @@
 
     <DataTemplate DataType="{x:Type local:LoadMoreRowVm}">
       <Button Content="{Binding Label}" Margin="{Binding RowMargin}" Height="{Binding RowHeight}"
-              HorizontalContentAlignment="{Binding TextAlign}" Padding="8,0" FontSize="{Binding TextSize}"
+              HorizontalContentAlignment="{Binding TextAlign}" Padding="{Binding RowPadding}" FontSize="{Binding TextSize}"
               Background="{Binding ButtonBg}" Foreground="{StaticResource Muted}"
               BorderBrush="{Binding ButtonBorder}" BorderThickness="{Binding ButtonBorderThickness}"
               Cursor="Hand" Click="OnLoadMoreRowClick">
@@ -181,7 +218,7 @@
     </DataTemplate>
 
     <DataTemplate DataType="{x:Type local:SessionVm}">
-      <Border x:Name="SessionRow" Height="35" Margin="{Binding RowMargin}" CornerRadius="6" Background="Transparent"
+      <Border x:Name="SessionRow" Height="32" Margin="{Binding RowMargin}" CornerRadius="6" Background="Transparent"
               BorderBrush="Transparent" BorderThickness="1"
               ContextMenu="{StaticResource SessionContextMenu}"
               Cursor="Hand" MouseLeftButtonUp="OnSessionClick" ToolTip="{Binding TooltipText}"
@@ -189,25 +226,25 @@
         <Grid>
           <Border x:Name="SelectionMark" Width="3" Height="18" CornerRadius="1.5" Margin="2,0,0,0" Background="{StaticResource Accent}"
                   HorizontalAlignment="Left" Visibility="Collapsed" />
-          <Grid Margin="10,0,5,0">
+          <Grid Margin="{Binding ContentMargin}">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="19" />
               <ColumnDefinition Width="*" />
               <ColumnDefinition Width="Auto" />
               <ColumnDefinition Width="Auto" MinWidth="26" />
             </Grid.ColumnDefinitions>
-            <Ellipse x:Name="StatusDot" Width="7.5" Height="7.5" HorizontalAlignment="Left" VerticalAlignment="Center"
+            <Ellipse x:Name="StatusDot" Width="7" Height="7" Margin="3,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center"
                      Stroke="{StaticResource Faint}" StrokeThickness="1" />
-            <TextBlock x:Name="SessionCaption" Grid.Column="1" Text="{Binding Caption}" FontSize="16" Foreground="{StaticResource Text}"
-                       Margin="0,0,6,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+            <TextBlock x:Name="SessionCaption" Grid.Column="1" Text="{Binding Caption}" Foreground="{StaticResource Text}"
+                       Margin="0,0,8,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
             <Border x:Name="OrphanBadge" Grid.Column="2" Visibility="Collapsed" Margin="0,0,6,0" Padding="5,1"
                     CornerRadius="4" Background="#EF4444" VerticalAlignment="Center">
-              <TextBlock Text="异常孤儿" FontSize="11.5" FontWeight="Bold" Foreground="White" />
+              <TextBlock Text="异常孤儿" FontSize="11" FontWeight="SemiBold" Foreground="White" />
             </Border>
             <Grid Grid.Column="3" VerticalAlignment="Center">
               <TextBlock x:Name="SessionTime" Text="{Binding TimeText}" Typography.NumeralAlignment="Tabular"
-                         Foreground="{StaticResource Muted}" FontSize="14.5"
-                         HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,3,0" />
+                         Foreground="{StaticResource Muted}" FontSize="12"
+                         HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,9,0" />
               <Button x:Name="RowStop" Style="{StaticResource RowStopAction}" Content="{StaticResource StopIcon}"
                       Visibility="Collapsed" Opacity="0" IsHitTestVisible="False" HorizontalAlignment="Right"
                       ToolTip="{Binding CloseTip}" Click="OnSessionStopClick" />
@@ -220,7 +257,6 @@
       </Border>
       <DataTemplate.Triggers>
         <DataTrigger Binding="{Binding IsUtility}" Value="True">
-          <Setter TargetName="SessionRow" Property="Height" Value="34" />
           <Setter TargetName="SessionRow" Property="ContextMenu" Value="{x:Null}" />
         </DataTrigger>
         <DataTrigger Binding="{Binding Status}" Value="{x:Static local:SessionStatus.Closed}">
@@ -265,7 +301,6 @@
           <Setter TargetName="SessionRow" Property="Background" Value="{StaticResource Sel}" />
           <Setter TargetName="SelectionMark" Property="Visibility" Value="Visible" />
           <Setter TargetName="SessionCaption" Property="Foreground" Value="White" />
-          <Setter TargetName="SessionCaption" Property="FontWeight" Value="SemiBold" />
         </DataTrigger>
         <DataTrigger Binding="{Binding HasOrphanWorking}" Value="True">
           <Setter TargetName="SessionRow" Property="Background" Value="#5C1616" />
@@ -275,7 +310,6 @@
           <Setter TargetName="StatusDot" Property="Stroke" Value="#FF6B6B" />
           <Setter TargetName="StatusDot" Property="Fill" Value="#FF6B6B" />
           <Setter TargetName="SessionCaption" Property="Foreground" Value="#FFE4E6" />
-          <Setter TargetName="SessionCaption" Property="FontWeight" Value="Bold" />
           <Setter TargetName="SessionTime" Property="Foreground" Value="#FCA5A5" />
           <Setter TargetName="OrphanBadge" Property="Visibility" Value="Visible" />
         </DataTrigger>
@@ -296,7 +330,7 @@
         <ColumnDefinition Width="Auto" />
       </Grid.ColumnDefinitions>
 
-      <StackPanel Orientation="Horizontal" Margin="12,0,6,0" VerticalAlignment="Center">
+      <StackPanel Orientation="Horizontal" Margin="8,0,6,0" VerticalAlignment="Center">
         <Border Width="24" Height="24" CornerRadius="5" Background="{StaticResource Sel}">
           <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
                 Fill="{StaticResource Accent}" Data="M 2,4 H 12 V 5.5 H 10.6 V 9.5 C 10.6,10.3 11,10.5 11.9,10.3 V 11.8 C 10,12.3 9,11.4 9,9.6 V 5.5 H 6.1 V 7.1 C 6.1,9.1 5.6,10.8 4.4,12 H 2.5 C 4,10.4 4.5,9.1 4.5,7 V 5.5 H 2 Z" />
@@ -314,13 +348,13 @@
           <ColumnDefinition Width="*" />
           <ColumnDefinition Width="Auto" />
         </Grid.ColumnDefinitions>
-        <TextBlock x:Name="WorkspaceText" MaxWidth="180" FontSize="15" Foreground="{StaticResource Muted}"
+        <TextBlock x:Name="WorkspaceText" MaxWidth="180" FontSize="13" Foreground="{StaticResource Muted}"
                    TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
-        <TextBlock x:Name="WorkspaceSeparator" Grid.Column="1" Text="/" Margin="7,0" FontSize="15"
+        <TextBlock x:Name="WorkspaceSeparator" Grid.Column="1" Text="/" Margin="7,0" FontSize="13"
                    Foreground="{StaticResource Faint}" Visibility="Collapsed" />
-        <TextBlock x:Name="TitleText" Grid.Column="2" Text="未打开会话" FontSize="16" FontWeight="SemiBold"
+        <TextBlock x:Name="TitleText" Grid.Column="2" Text="未打开会话"
                    Foreground="{StaticResource Text}" MaxWidth="520" TextTrimming="CharacterEllipsis" />
-        <TextBlock x:Name="CopyPathHint" Grid.Column="3" Text="已复制" FontSize="13.5"
+        <TextBlock x:Name="CopyPathHint" Grid.Column="3" Text="已复制" FontSize="12"
                    Foreground="{StaticResource OkBright}" Margin="8,0,0,0"
                    VerticalAlignment="Center" Visibility="Collapsed" />
       </Grid>
@@ -332,6 +366,7 @@
                 Click="OnCloseTerminal" ToolTip="关闭当前终端">
           <Button.Style>
             <Style TargetType="Button" BasedOn="{StaticResource CaptionIconButton}">
+              <Setter Property="ContentTemplate" Value="{StaticResource FilledIconTemplate}" />
               <Style.Triggers>
                 <Trigger Property="IsEnabled" Value="True">
                   <Setter Property="Foreground" Value="{StaticResource Text}" />
@@ -402,7 +437,7 @@
       </Grid.ColumnDefinitions>
 
       <DockPanel Grid.Column="0" Background="{StaticResource BgSide}" ClipToBounds="True">
-        <Border DockPanel.Dock="Top" Margin="10,8,10,6" Height="34" CornerRadius="8"
+        <Border DockPanel.Dock="Top" Margin="8,8,8,6" Height="32" CornerRadius="6"
                 Background="{StaticResource SearchBackground}" BorderThickness="1">
           <Border.Style>
             <Style TargetType="Border">
@@ -416,16 +451,17 @@
           </Border.Style>
           <Grid>
             <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="32" />
+              <ColumnDefinition Width="28" />
               <ColumnDefinition Width="*" />
               <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Path Style="{StaticResource IconStroke}" Data="{StaticResource SearchIcon}"
-                  Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center" />
-            <TextBlock x:Name="SearchPlaceholder" Grid.Column="1" Text="搜索工作区或会话…" FontSize="15"
+            <!-- 放大镜左缘与下方分区标题、工作区箭头对齐。 -->
+            <Path Style="{StaticResource IconStroke}" Data="{StaticResource SearchIcon}" Margin="5,0,0,0"
+                  Width="14" Height="14" HorizontalAlignment="Left" VerticalAlignment="Center" />
+            <TextBlock x:Name="SearchPlaceholder" Grid.Column="1" Text="搜索工作区或会话…"
                        Margin="2,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource Faint}"
                        TextTrimming="CharacterEllipsis" IsHitTestVisible="False" />
-            <TextBox x:Name="Filter" Grid.Column="1" Background="Transparent" BorderThickness="0" FontSize="15"
+            <TextBox x:Name="Filter" Grid.Column="1" Background="Transparent" BorderThickness="0"
                      Padding="1,0,6,0" VerticalContentAlignment="Center" Foreground="{StaticResource Text}"
                      CaretBrush="{StaticResource Text}" AutomationProperties.Name="搜索工作区或会话"
                      TextChanged="OnFilterChanged" />
@@ -441,13 +477,10 @@
             <Button Style="{StaticResource RowAction}" Content="{StaticResource PlusIcon}"
                     HorizontalAlignment="Right" Click="OnNewShell" ToolTip="新建终端" />
           </Grid>
-          <TextBlock x:Name="UpdateNotice" Margin="14,0,10,4" TextWrapping="Wrap"
+          <TextBlock x:Name="UpdateNotice" Margin="16,0,8,4" TextWrapping="Wrap" FontSize="13"
                      Foreground="{StaticResource Muted}" Visibility="Collapsed" />
-          <ScrollViewer MaxHeight="160" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <ScrollViewer.Resources>
-              <Style TargetType="ScrollBar" BasedOn="{StaticResource SideScrollBar}" />
-            </ScrollViewer.Resources>
-            <ItemsControl x:Name="TerminalList" Margin="6,0,6,4" />
+          <ScrollViewer MaxHeight="160" Margin="8,0,0,4" Style="{StaticResource GutterScrollViewer}">
+            <ItemsControl x:Name="TerminalList" />
           </ScrollViewer>
 
           <Grid Height="28" Margin="8,4,8,2">
@@ -456,7 +489,7 @@
               <ToggleButton x:Name="ShowArchivedToggle" Style="{StaticResource ArchiveToggleButton}"
                             Margin="0,0,4,0" Click="OnToggleArchivedView" ToolTip="切换查看已归档会话">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                  <Path Style="{StaticResource IconStroke}" Width="12" Height="12" Data="{StaticResource ArchiveIcon}"
+                  <Path Style="{StaticResource IconStroke}" Width="12" Height="12" Stretch="Uniform" Data="{StaticResource ArchiveIcon}"
                         Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}"
                         VerticalAlignment="Center" Margin="0,0,4,0" />
                   <TextBlock x:Name="ArchivedToggleText" Text="已归档" VerticalAlignment="Center" />
@@ -466,11 +499,11 @@
                       Click="OnAddWorkspace" ToolTip="选择文件夹并新建会话" />
             </StackPanel>
           </Grid>
-          <TextBlock x:Name="ArchivedEmptyHint" Text="暂无已归档会话" Margin="16,10,16,8" FontSize="14"
+          <TextBlock x:Name="ArchivedEmptyHint" Text="暂无已归档会话" Margin="16,10,16,8" FontSize="13"
                      Foreground="{StaticResource Faint}" Visibility="Collapsed" />
         </StackPanel>
 
-        <local:VirtualizedSidebarList x:Name="WorkspaceList" Margin="6,0,6,8"
+        <local:VirtualizedSidebarList x:Name="WorkspaceList" Margin="8,0,0,8"
                                       ScrollViewer.CanContentScroll="True"
                                       ScrollViewer.VerticalScrollBarVisibility="Auto"
                                       ScrollViewer.HorizontalScrollBarVisibility="Disabled"
@@ -479,9 +512,6 @@
                                       VirtualizingPanel.ScrollUnit="Pixel"
                                       VirtualizingPanel.CacheLength="1,1"
                                       VirtualizingPanel.CacheLengthUnit="Page">
-          <local:VirtualizedSidebarList.Resources>
-            <Style TargetType="ScrollBar" BasedOn="{StaticResource SideScrollBar}" />
-          </local:VirtualizedSidebarList.Resources>
           <local:VirtualizedSidebarList.ItemsPanel>
             <ItemsPanelTemplate>
               <VirtualizingStackPanel />
@@ -489,9 +519,8 @@
           </local:VirtualizedSidebarList.ItemsPanel>
           <local:VirtualizedSidebarList.Template>
             <ControlTemplate TargetType="ItemsControl">
-              <ScrollViewer x:Name="PART_ScrollViewer" Focusable="False" Padding="0,0,0,6"
-                            VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                            CanContentScroll="True">
+              <ScrollViewer x:Name="PART_ScrollViewer" Style="{StaticResource GutterScrollViewer}"
+                            Padding="0,0,0,6" CanContentScroll="True">
                 <ItemsPresenter SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}" />
               </ScrollViewer>
             </ControlTemplate>
@@ -507,7 +536,7 @@
         <local:TerminalHost x:Name="Terminal" Margin="0" />
         <Border x:Name="EmptyHintOverlay" Background="{StaticResource BgBase}">
           <TextBlock x:Name="EmptyHint" Text="从左侧打开会话，或在终端区新建终端。"
-                     FontSize="14.5" Foreground="{StaticResource Faint}"
+                     FontSize="13" Foreground="{StaticResource Faint}"
                      HorizontalAlignment="Center" VerticalAlignment="Center"
                      TextWrapping="Wrap" Margin="40" TextAlignment="Center" />
         </Border>

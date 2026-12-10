@@ -5,7 +5,7 @@
         Width="440" SizeToContent="Height" ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
         Background="{StaticResource BgBase}" Foreground="{StaticResource Text}"
-        FontFamily="Segoe UI Variable Text, Segoe UI, Microsoft YaHei" FontSize="14.5"
+        FontFamily="Segoe UI Variable Text, Segoe UI, Microsoft YaHei" FontSize="14"
         UseLayoutRounding="True" SnapsToDevicePixels="True">
   <Window.Resources>
     <Style x:Key="DialogRadio" TargetType="RadioButton">
@@ -82,7 +82,7 @@
   </Window.Resources>
 
   <StackPanel Margin="20,16,20,18">
-    <TextBlock Text="时间范围（最后活跃早于）" FontSize="13.5" Foreground="{StaticResource Muted}" Margin="0,0,0,8" />
+    <TextBlock Text="时间范围（最后活跃早于）" FontSize="13" Foreground="{StaticResource Muted}" Margin="0,0,0,8" />
     <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
       <RadioButton x:Name="DaysAllRadio" Style="{StaticResource DayChip}" Content="全部" GroupName="Days" Checked="OnOptionChanged" />
       <RadioButton x:Name="Days7Radio" Style="{StaticResource DayChip}" Content="7 天前" GroupName="Days" Checked="OnOptionChanged" />
@@ -102,20 +102,20 @@
       <TextBlock Text="天前（0 表示全部）" VerticalAlignment="Center" Foreground="{StaticResource Muted}" Margin="8,0,0,0" />
     </StackPanel>
 
-    <TextBlock Text="操作类型" FontSize="13.5" Foreground="{StaticResource Muted}" Margin="0,16,0,6" />
+    <TextBlock Text="操作类型" FontSize="13" Foreground="{StaticResource Muted}" Margin="0,16,0,6" />
     <Border Background="{StaticResource BgSide}" BorderBrush="{StaticResource BorderSoft}" BorderThickness="1" CornerRadius="8" Padding="12,8">
       <StackPanel>
         <RadioButton x:Name="ActionArchiveRadio" Style="{StaticResource DialogRadio}" GroupName="Action" IsChecked="True" Checked="OnOptionChanged">
           <StackPanel>
             <TextBlock Text="归档会话（推荐）" Foreground="{StaticResource Text}" FontWeight="SemiBold" />
-            <TextBlock Text="仅在界面隐藏，不移动也不删除文件，随时可恢复或发新消息自动恢复。" FontSize="12.5" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,2,0,0" />
+            <TextBlock Text="仅在界面隐藏，不移动也不删除文件，随时可恢复或发新消息自动恢复。" FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,2,0,0" />
           </StackPanel>
         </RadioButton>
         <Border Height="1" Background="{StaticResource BorderSoft}" Margin="0,6" />
         <RadioButton x:Name="ActionDeleteRadio" Style="{StaticResource DialogRadio}" GroupName="Action" Checked="OnOptionChanged">
           <StackPanel>
             <TextBlock Text="永久删除磁盘文件" Foreground="#FCA5A5" FontWeight="SemiBold" />
-            <TextBlock Text="直接删除对应 .jsonl 会话文件，释放磁盘空间，此操作不可撤销。" FontSize="12.5" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,2,0,0" />
+            <TextBlock Text="直接删除对应 .jsonl 会话文件，释放磁盘空间，此操作不可撤销。" FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,2,0,0" />
           </StackPanel>
         </RadioButton>
         <CheckBox x:Name="OnlyArchivedCheck" Content="仅删除「已归档」中的旧会话（保护未归档会话）"
@@ -127,7 +127,7 @@
 
     <Border x:Name="PreviewBox" Background="{StaticResource BgSide}" BorderBrush="{StaticResource BorderSoft}"
             BorderThickness="1" CornerRadius="8" Padding="12,9" Margin="0,14,0,0">
-      <TextBlock x:Name="PreviewText" FontSize="13.5" Foreground="{StaticResource Text}" TextWrapping="Wrap" />
+      <TextBlock x:Name="PreviewText" FontSize="13" Foreground="{StaticResource Text}" TextWrapping="Wrap" />
     </Border>
 
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">

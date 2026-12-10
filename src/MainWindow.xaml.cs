@@ -24,6 +24,15 @@ public sealed class CountsVm
     public string Run { get; init; } = "0";
 
     public string Open { get; init; } = "0";
+
+    // 已打开但没在处理的终端数，即 Open - Run（启动中的也算在这里）。
+    public string Idle { get; init; } = "0";
+
+    public bool HasRun => Run != "0";
+
+    public bool HasIdle => Idle != "0";
+
+    public bool HasOpen => Open != "0";
 }
 
 public enum SessionStatus { Closed, Starting, Idle, Working }
@@ -85,7 +94,10 @@ public sealed class SessionVm : INotifyPropertyChanged
 
     public bool IsUtility { get; init; }
 
-    public Thickness RowMargin => IsUtility ? new Thickness(0, 0, 0, 1) : new Thickness(8, 0, 0, 1);
+    public Thickness RowMargin => IsUtility ? new Thickness(0, 0, 0, 2) : new Thickness(8, 0, 0, 2);
+
+    // 终端区的行不缩进，内边距补上缩进量，让状态点和标题与工作区下的会话行落在同一列。
+    public Thickness ContentMargin => IsUtility ? new Thickness(22, 0, 0, 0) : new Thickness(14, 0, 0, 0);
 
     public bool IsPending => File is null;
 
@@ -160,8 +172,15 @@ public sealed class WorkspaceRowVm : INotifyPropertyChanged
             if (_counts.Run == value.Run && _counts.Open == value.Open) return;
             _counts = value;
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Counts)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ToolTip)));
         }
     }
+
+    public string ToolTip => !Counts.HasOpen
+        ? Cwd
+        : $"{Cwd}\n已打开 {Counts.Open} 个终端：" + string.Join("，",
+            new[] { Counts.HasRun ? $"{Counts.Run} 个处理中" : null, Counts.HasIdle ? $"{Counts.Idle} 个空闲" : null }
+                .Where(part => part is not null));
 
     public bool Active
     {
@@ -192,13 +211,16 @@ public sealed record LoadMoreRowVm
 
     private bool IsFooterButton => IsArchived || IsMoreWorkspaces || IsMoreSearch;
 
-    public Thickness RowMargin => IsFooterButton ? new Thickness(4, 6, 4, 8) : new Thickness(16, 2, 6, 4);
+    public Thickness RowMargin => IsFooterButton ? new Thickness(0, 6, 0, 8) : new Thickness(8, 0, 0, 2);
+
+    // 行内「加载更多」的文字与会话标题同列。
+    public Thickness RowPadding => IsFooterButton ? new Thickness(8, 0, 8, 0) : new Thickness(33, 0, 8, 0);
 
     public double RowHeight => IsFooterButton ? 30 : 26;
 
     public HorizontalAlignment TextAlign => IsFooterButton ? HorizontalAlignment.Center : HorizontalAlignment.Left;
 
-    public double TextSize => IsFooterButton ? 13.5 : 12.5;
+    public double TextSize => IsFooterButton ? 13 : 12;
 
     public Brush ButtonBg => IsFooterButton
         ? (Brush)Application.Current.FindResource("Layer")
@@ -1575,6 +1597,7 @@ public partial class MainWindow : Window
         {
             Run = runCount.ToString(CultureInfo.InvariantCulture),
             Open = openCount.ToString(CultureInfo.InvariantCulture),
+            Idle = Math.Max(0, openCount - runCount).ToString(CultureInfo.InvariantCulture),
         };
         vm.Active = active;
         vm.Expanded = expanded;
@@ -2110,23 +2133,7 @@ public partial class MainWindow : Window
 
             var (removed, deleted, skippedChanged, failed) = Sessions.DeleteManyPermanently(safeCandidates);
             skippedActive += skippedChanged;
-            var removedSet = removed.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            _indexedWorkspaces = null;
-            foreach (var ws in _loaded)
-                ws.Sessions.RemoveAll(s => removedSet.Contains(s.File));
-            _loaded.RemoveAll(ws => ws.Sessions.Count == 0);
-            foreach (var path in removed)
-            {
-                _vms.Remove(path);
-                if (string.Equals(_activeFile, path, StringComparison.OrdinalIgnoreCase))
-                {
-                    _activeKey = null;
-                    _activeFile = null;
-                    SetHeader("未打开会话", "");
-                }
-            }
-            InvalidateSessionScan();
-            RefreshUi(force: true, scheduleDiskReload: true);
+            ForgetRemovedSessions(removed);
             var parts = new List<string> { $"已永久删除 {deleted} 个旧会话" };
             if (skippedActive > 0) parts.Add($"跳过 {skippedActive} 个已打开或发生变化的项");
             if (failed > 0) parts.Add($"{failed} 个删除失败");
@@ -2142,6 +2149,28 @@ public partial class MainWindow : Window
             if (_activeKey is null)
                 ShowHint($"已归档 {archived} 个 {dialog.SelectedDays} 天前的会话（可在「已归档」中查看）。");
         }
+    }
+
+    /// 批量永久删除后，把已删掉的会话从内存列表、行缓存和当前选中里移除并刷新。
+    private void ForgetRemovedSessions(IReadOnlyCollection<string> removed)
+    {
+        var removedSet = removed.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _indexedWorkspaces = null;
+        foreach (var ws in _loaded)
+            ws.Sessions.RemoveAll(s => removedSet.Contains(s.File));
+        _loaded.RemoveAll(ws => ws.Sessions.Count == 0);
+        foreach (var path in removed)
+        {
+            _vms.Remove(path);
+            if (string.Equals(_activeFile, path, StringComparison.OrdinalIgnoreCase))
+            {
+                _activeKey = null;
+                _activeFile = null;
+                SetHeader("未打开会话", "");
+            }
+        }
+        InvalidateSessionScan();
+        RefreshUi(force: true, scheduleDiskReload: true);
     }
 
     private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
@@ -2398,6 +2427,165 @@ public partial class MainWindow : Window
         if (sender is not FrameworkElement { DataContext: WorkspaceRowVm workspace }) return;
         e.Handled = true;
         OpenTerminal(null, workspace.Cwd, "新会话");
+    }
+
+    private static WorkspaceRowVm? MenuWorkspace(object sender) =>
+        (sender as MenuItem)?.Parent is ContextMenu { PlacementTarget: FrameworkElement { DataContext: WorkspaceRowVm workspace } }
+            ? workspace
+            : null;
+
+    private List<SessionItem> WorkspaceSessions(string cwd) =>
+        _loaded.FirstOrDefault(ws => string.Equals(ws.Cwd, cwd, StringComparison.OrdinalIgnoreCase))?.Sessions.ToList()
+        ?? new List<SessionItem>();
+
+    private void OnWorkspaceContextMenuOpened(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ContextMenu { PlacementTarget: FrameworkElement { DataContext: WorkspaceRowVm workspace } } menu) return;
+        var sessions = WorkspaceSessions(workspace.Cwd);
+        var archived = Sessions.SnapshotArchived();
+        var folderExists = Directory.Exists(workspace.Cwd);
+        foreach (var item in menu.Items)
+        {
+            if (item is not MenuItem mi) continue;
+            switch (mi.Tag)
+            {
+                case "NeedsFolder":
+                    mi.IsEnabled = folderExists;
+                    break;
+                case "ToggleArchive":
+                    mi.Header = _showArchived ? "取消归档整个工作区" : "归档整个工作区";
+                    mi.IsEnabled = _showArchived
+                        ? sessions.Any(s => archived.Contains(s.File))
+                        : sessions.Any(s => !archived.Contains(s.File));
+                    break;
+                case "Delete":
+                    mi.IsEnabled = sessions.Count > 0;
+                    break;
+            }
+        }
+    }
+
+    private void OnWorkspaceMenuNew(object sender, RoutedEventArgs e)
+    {
+        if (MenuWorkspace(sender) is { } workspace) OpenTerminal(null, workspace.Cwd, "新会话");
+    }
+
+    private void OnWorkspaceMenuShell(object sender, RoutedEventArgs e)
+    {
+        if (MenuWorkspace(sender) is { } workspace) OpenShell(workspace.Cwd);
+    }
+
+    private void OnWorkspaceMenuReveal(object sender, RoutedEventArgs e)
+    {
+        if (MenuWorkspace(sender) is not { } workspace) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{workspace.Cwd}\"") { UseShellExecute = true });
+        }
+        catch (Win32Exception error)
+        {
+            ShowHint("无法打开文件夹：" + error.Message);
+        }
+    }
+
+    private void OnWorkspaceMenuCopyPath(object sender, RoutedEventArgs e)
+    {
+        if (MenuWorkspace(sender) is not { } workspace) return;
+        try
+        {
+            Clipboard.SetText(workspace.Cwd);
+            ShowHint("已复制：" + workspace.Cwd);
+        }
+        catch (Exception error)
+        {
+            ShowHint("复制失败：" + error.Message);
+        }
+    }
+
+    private void OnWorkspaceMenuArchive(object sender, RoutedEventArgs e)
+    {
+        if (MenuWorkspace(sender) is not { } workspace) return;
+        var sessions = WorkspaceSessions(workspace.Cwd);
+        if (_showArchived)
+        {
+            if (Sessions.UnarchiveMany(sessions.Select(s => s.File)) == 0 && sessions.Any(s => Sessions.IsArchived(s.File)))
+                MessageBox.Show(this, "保存归档索引失败，请检查文件权限或日志。", "归档状态未保存");
+            RefreshUi(force: true);
+            return;
+        }
+
+        // 和单条归档一致：开着终端的会话不归档，留在列表里。
+        if (!ConfirmTerminalSnapshot()) return;
+        var open = Terminal.OpenSessionFiles();
+        var pending = sessions.Where(s => !Sessions.IsArchived(s.File)).ToList();
+        var targets = pending.Where(s => !open.Contains(s.File)).ToList();
+        var archivedCount = Sessions.ArchiveMany(targets);
+        if (archivedCount == 0 && targets.Count > 0)
+            MessageBox.Show(this, "保存归档索引失败，请检查文件权限或日志。", "归档状态未保存");
+        RefreshUi(force: true);
+        var skipped = pending.Count - targets.Count;
+        if (skipped > 0)
+            MessageBox.Show(this,
+                $"已归档 {archivedCount} 个会话。\n\n{skipped} 个会话的终端仍开着，已跳过；关闭终端后可再次归档。",
+                "归档工作区", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void OnWorkspaceMenuDelete(object sender, RoutedEventArgs e)
+    {
+        if (MenuWorkspace(sender) is not { } workspace) return;
+        if (!ConfirmTerminalSnapshot()) return;
+        var sessions = WorkspaceSessions(workspace.Cwd);
+        var open = Terminal.OpenSessionFiles();
+
+        // 在确认框弹出前记下长度和修改时间，确认期间文件有新写入的会话会在删除时被跳过。
+        var candidates = new List<Sessions.DeleteCandidate>();
+        foreach (var session in sessions)
+        {
+            if (open.Contains(session.File)) continue;
+            try
+            {
+                var fi = new FileInfo(session.File);
+                if (fi.Exists) candidates.Add(new Sessions.DeleteCandidate(session.File, fi.Length, fi.LastWriteTimeUtc));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+        var skippedOpen = sessions.Count(s => open.Contains(s.File));
+        if (candidates.Count == 0)
+        {
+            MessageBox.Show(this,
+                skippedOpen > 0 ? "这个工作区的会话都还开着终端，请先关闭后再删除。" : "这个工作区没有可删除的会话文件。",
+                "无法删除", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        var archivedSet = Sessions.SnapshotArchived();
+        var archivedCount = candidates.Count(c => archivedSet.Contains(c.File));
+        var message = $"确定要永久删除工作区「{workspace.Name}」的 {candidates.Count} 个会话吗？"
+            + (archivedCount > 0 ? $"（其中 {archivedCount} 个已归档）" : "")
+            + "\n\n会话记录文件将被直接删除，此操作无法撤销。项目文件夹本身不会被删除：\n"
+            + workspace.Cwd;
+        if (skippedOpen > 0) message += $"\n\n另有 {skippedOpen} 个会话的终端仍开着，将被跳过。";
+        if (MessageBox.Show(this, message, "永久删除工作区的会话", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
+            return;
+
+        // 确认后实时复核，跳过确认期间被重新打开的会话。
+        if (!ConfirmTerminalSnapshot()) return;
+        var freshOpen = Terminal.OpenSessionFiles();
+        var safe = candidates.Where(c => !freshOpen.Contains(c.File)).ToList();
+        var (removed, deleted, skippedChanged, failed) = Sessions.DeleteManyPermanently(safe);
+        ForgetRemovedSessions(removed);
+
+        var skipped = skippedOpen + (candidates.Count - safe.Count) + skippedChanged;
+        var parts = new List<string> { $"已永久删除 {deleted} 个会话" };
+        if (skipped > 0) parts.Add($"跳过 {skipped} 个已打开或发生变化的会话");
+        if (failed > 0) parts.Add($"{failed} 个删除失败");
+        var summary = string.Join("，", parts) + "。";
+        if (skipped > 0 || failed > 0)
+            MessageBox.Show(this, summary, "永久删除工作区的会话", MessageBoxButton.OK, MessageBoxImage.Information);
+        else if (_activeKey is null)
+            ShowHint(summary);
     }
 
     private void OnSessionClick(object sender, MouseButtonEventArgs e)

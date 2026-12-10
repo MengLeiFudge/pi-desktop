@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Windows;
@@ -49,7 +50,26 @@ public partial class App : Application
         {
             RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
         }
+        UseRightwardMenuDrop();
         base.OnStartup(e);
+    }
+
+    // 菜单统一从鼠标右侧弹出。Windows「惯用手」为右手（触屏设备默认）时 WPF 会把菜单和子菜单弹到左侧，
+    // 用鼠标操作时像弹错了方向。WPF 没有公开开关，只能改 SystemParameters 的缓存字段；字段不存在时保持系统行为。
+    private static void UseRightwardMenuDrop()
+    {
+        var field = typeof(SystemParameters).GetField("_menuDropAlignment", BindingFlags.NonPublic | BindingFlags.Static);
+        if (field?.FieldType != typeof(bool)) return;
+        // 先读一次属性让缓存生效，再覆盖缓存值；系统设置变化会使缓存失效，届时重新覆盖。
+        void Apply()
+        {
+            if (SystemParameters.MenuDropAlignment) field.SetValue(null, false);
+        }
+        Apply();
+        SystemParameters.StaticPropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(SystemParameters.MenuDropAlignment)) Apply();
+        };
     }
 
     protected override void OnExit(ExitEventArgs e)

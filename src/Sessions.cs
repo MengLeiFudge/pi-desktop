@@ -284,6 +284,24 @@ public static class Sessions
         }
     }
 
+    /// 批量取消归档，一次落盘；落盘失败时恢复原条目并返回 0。
+    public static int UnarchiveMany(IEnumerable<string> files)
+    {
+        lock (ArchivedSync)
+        {
+            var removed = new List<(string File, DateTime Baseline)>();
+            foreach (var file in files)
+                if (Archived.Remove(file, out var baseline)) removed.Add((file, baseline));
+            if (removed.Count == 0) return 0;
+            var wasDirty = _archivedDirty;
+            _archivedDirty = true;
+            if (FlushArchivedLocked()) return removed.Count;
+            foreach (var (file, baseline) in removed) Archived[file] = baseline;
+            _archivedDirty = wasDirty;
+            return 0;
+        }
+    }
+
     public static SessionItem? DescribeSingle(string file)
     {
         lock (Sync)
