@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -334,6 +335,8 @@ public partial class MainWindow : Window
     private string _signature = "";
     private Point? _dragStart;
     private bool _isDragging;
+    // 侧栏当前显示的行，只按差异增删，见 ApplySidebarRows。
+    private ObservableCollection<object>? _sidebarRows;
     private bool _maximizePressed;
     // Win11 上由 WindowChromeHook 自行计算最大化时的客户区，不再用 WindowLayout.Margin 补偿屏幕外的边框。
     private bool _hookOwnsMaximizedFrame;
@@ -1488,7 +1491,7 @@ public partial class MainWindow : Window
         PruneSidebarCaches(visibleVmKeys, visibleWorkspaceKeys);
 
         var rowCount = rows.Count;
-        var structureSame = WorkspaceList.ItemsSource is List<object> previous && rows.SequenceEqual(previous);
+        var structureSame = _sidebarRows is not null && rows.SequenceEqual(_sidebarRows);
 
         if (mutatedSignatureState)
             _signature = Signature();
@@ -1496,10 +1499,7 @@ public partial class MainWindow : Window
         if (!structureSame)
         {
             var layoutWatch = Stopwatch.StartNew();
-            var scroll = WorkspaceList.Template?.FindName("PART_ScrollViewer", WorkspaceList) as ScrollViewer;
-            var savedOffset = scroll?.VerticalOffset ?? 0;
-            WorkspaceList.ItemsSource = rows;
-            if (savedOffset > 0 && scroll is not null) scroll.ScrollToVerticalOffset(savedOffset);
+            ApplySidebarRows(rows);
 
             var measureVersion = ++_renderMeasureVersion;
             Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() =>
@@ -1510,6 +1510,38 @@ public partial class MainWindow : Window
                     TerminalWindow.Log($"警告：侧栏布局耗时 {layoutWatch.ElapsedMilliseconds} ms（rows={rowCount}, workspaces={workspaceCount}）");
             }));
         }
+    }
+
+    // 只替换前后相同部分之间的那一段。整体换 ItemsSource 会让虚拟化面板丢掉已测量的行高，
+    // 按估算行高把原像素偏移重新定位，工作区行与会话行高度不同，于是滚动后反复展开/折叠时列表会一点点漂移。
+    // 变化段过大（切换搜索、归档视图等）时逐条通知反而更慢，仍整体替换并按像素偏移恢复。
+    private void ApplySidebarRows(List<object> rows)
+    {
+        const int maxIncrementalChanges = 200;
+        var current = _sidebarRows;
+        if (current is not null)
+        {
+            var prefix = 0;
+            while (prefix < rows.Count && prefix < current.Count && Equals(rows[prefix], current[prefix])) prefix++;
+            var suffix = 0;
+            while (suffix < rows.Count - prefix && suffix < current.Count - prefix
+                   && Equals(rows[^(suffix + 1)], current[current.Count - 1 - suffix]))
+                suffix++;
+            var removed = current.Count - prefix - suffix;
+            var inserted = rows.Count - prefix - suffix;
+            if (removed + inserted <= maxIncrementalChanges)
+            {
+                for (var i = removed - 1; i >= 0; i--) current.RemoveAt(prefix + i);
+                for (var i = 0; i < inserted; i++) current.Insert(prefix + i, rows[prefix + i]);
+                return;
+            }
+        }
+
+        var scroll = WorkspaceList.Template?.FindName("PART_ScrollViewer", WorkspaceList) as ScrollViewer;
+        var savedOffset = scroll?.VerticalOffset ?? 0;
+        _sidebarRows = new ObservableCollection<object>(rows);
+        WorkspaceList.ItemsSource = _sidebarRows;
+        if (savedOffset > 0 && scroll is not null) scroll.ScrollToVerticalOffset(savedOffset);
     }
 
     private void PruneSidebarCaches(HashSet<string> visibleSessions, HashSet<string> visibleWorkspaces)
