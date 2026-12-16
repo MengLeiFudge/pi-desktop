@@ -2580,6 +2580,8 @@ public partial class MainWindow : Window
         if (InsideButton(e.OriginalSource)) return;
         if (sender is not FrameworkElement { DataContext: SessionVm session }) return;
         if (Filter.IsKeyboardFocusWithin && IsActive) Keyboard.ClearFocus();
+        if (string.Equals(session.Key, _activeKey, StringComparison.OrdinalIgnoreCase) && Terminal.IsOpen(session.Key))
+            Terminal.FocusActive(renewFocus: true);
         if (session.IsPending)
         {
             if (Terminal.ActivateKey(session.Key)) SelectTemporaryTerminal(session.Key, session.Cwd, session.Caption);

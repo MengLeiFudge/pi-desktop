@@ -395,8 +395,8 @@ internal sealed class TerminalWindow
             throw new DirectoryNotFoundException($"工作区目录不存在：{Cwd}");
 
         var start = new ProcessStartInfo(alias) { UseShellExecute = false, WorkingDirectory = Cwd };
-        // 在 WT 激活独立窗口之前请求隐藏，避免切走输入法正在编辑的文字。
-        start.WindowStyle = ProcessWindowStyle.Hidden;
+        // 前台 WT 需要先完成首次显示，隐藏启动只用于后台会话。
+        if (PreserveBackground) start.WindowStyle = ProcessWindowStyle.Hidden;
         start.Environment.Remove("PI_DESK_TERM");
         start.Environment.Remove("PI_DESK_WINDOW_TOKEN");
         // --focus 是 Windows Terminal 的「专注模式」（隐藏 WT 自身标签栏与标题栏），与抢前台焦点无关，后台创建也必须带上。
@@ -552,6 +552,7 @@ internal sealed class TerminalHost : HwndHost
     private readonly List<TerminalWindow> _closing = new();
     private readonly DispatcherTimer _attachTimer = new() { Interval = TimeSpan.FromMilliseconds(25) };
     private static readonly bool TraceFocus = Environment.GetEnvironmentVariable("PI_DESK_TRACE_FOCUS") == "1";
+    private readonly DispatcherTimer _inputHandoff = new() { Interval = TimeSpan.FromMilliseconds(70) };
     private readonly DispatcherTimer _alignmentTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     // 连续改尺寸时 WT 只在停顿后同步一次，见 ResizeActive。
     private static readonly TimeSpan TerminalResizeQuiet = TimeSpan.FromMilliseconds(150);
@@ -578,10 +579,15 @@ internal sealed class TerminalHost : HwndHost
         Focusable = true;
         Visibility = Visibility.Hidden;
         _attachTimer.Tick += (_, _) => AttachWindows();
+        _inputHandoff.Tick += (_, _) =>
+        {
+            _inputHandoff.Stop();
+            FocusActive();
+        };
         _alignmentTimer.Tick += (_, _) =>
         {
             ResizeActive();
-            if (_active is { NeedsInitialFocus: true } active && FocusActiveTerminal())
+            if (!_inputHandoff.IsEnabled && EnsureActiveVisible() && _active is { NeedsInitialFocus: true } active && FocusActiveTerminal())
                 active.NeedsInitialFocus = false;
             if (++_alignmentTicks >= (_active?.NeedsInitialFocus == true ? 24 : 6)) _alignmentTimer.Stop();
         };
@@ -624,6 +630,12 @@ internal sealed class TerminalHost : HwndHost
         {
             if (window.LaunchedAt is null)
             {
+                if (window.PreserveBackground && !ReferenceEquals(_active, window) && IsComposing())
+                {
+                    if (DateTime.Now - window.StartedAt >= AttachTimeout)
+                        FailStart(window, "输入法仍在组词，后台终端启动超时。请在选词后重试。");
+                    continue;
+                }
                 if (IsClosing(window))
                 {
                     if (DateTime.Now - window.StartedAt >= AttachTimeout)
@@ -651,11 +663,12 @@ internal sealed class TerminalHost : HwndHost
                 continue;
             }
 
-            // 隐藏启动时外框可能一直不可见，等 XAML Island 的输入窗口就绪。
-            if (FindInputSite(hwnd) == IntPtr.Zero)
+            // InputSite 可能早于 WT 首次显示出现。后台启动则无需等待外框可见。
+            var waitingForShow = !window.PreserveBackground && !Native.IsWindowVisible(hwnd);
+            if (waitingForShow || FindInputSite(hwnd) == IntPtr.Zero)
             {
                 if (DateTime.Now - window.LaunchedAt >= AttachTimeout)
-                    FailStart(window, "等待 Windows Terminal 输入窗口超时。请检查 Windows Terminal 版本。");
+                    FailStart(window, waitingForShow ? "等待 Windows Terminal 显示超时。" : "等待 Windows Terminal 输入窗口超时。请检查 Windows Terminal 版本。");
                 continue;
             }
 
@@ -664,17 +677,9 @@ internal sealed class TerminalHost : HwndHost
                 var selected = ReferenceEquals(_active, window);
                 var hadForeground = Native.GetForegroundWindow() == hwnd;
                 window.Handle = hwnd;
-                if (selected)
-                {
-                    EmbedHandle(window, hwnd);
-                }
-                else
-                {
-                    // SetParent 会连接输入队列。后台 WT 首次选中时再嵌入。
-                    if (!Native.SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
-                        Native.SWP_NOSIZE | Native.SWP_NOMOVE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_HIDEWINDOW))
-                        throw new Win32Exception(Marshal.GetLastWin32Error());
-                }
+                // 即使请求了隐藏，独立的 WT 仍可能在初始化结束时抢走焦点。
+                // 让未选中的 WT 也立即进入隐藏容器，由宿主控制其可见性。
+                EmbedHandle(window, hwnd);
                 window.ReleaseLauncher();
                 if (hadForeground)
                 {
@@ -683,7 +688,7 @@ internal sealed class TerminalHost : HwndHost
                     if ((fg == IntPtr.Zero || fg == hwnd) && Native.IsWindow(window.PreviousForeground))
                         Native.SetForegroundWindow(window.PreviousForeground);
                 }
-                if (selected) ShowActive();
+                if (selected) ShowActive(renewFocus: true);
                 TerminalWindow.Log($"接管 Windows Terminal tag={window.Tag} hwnd=0x{hwnd:X} selected={selected}");
             }
             catch (Win32Exception error)
@@ -839,10 +844,12 @@ internal sealed class TerminalHost : HwndHost
     private static bool SameBounds(Native.RECT a, Native.RECT b) =>
         a.Left == b.Left && a.Top == b.Top && a.Right == b.Right && a.Bottom == b.Bottom;
 
-    public void FocusActive()
+    public void FocusActive(bool renewFocus = false)
     {
         if (_active is not { } active || Visibility != Visibility.Visible || !IsHostForeground()) return;
-        FocusActiveTerminal();
+        if (_inputHandoff.IsEnabled) return;
+        FocusActiveTerminal(renewFocus);
+        if (!IsHostForeground() || _active != active) return;
         // WT 处理完激活消息后再核对一次，避免把激活过程中的瞬时焦点当作最终结果。
         active.NeedsInitialFocus = true;
         _alignmentTicks = 0;
@@ -851,6 +858,7 @@ internal sealed class TerminalHost : HwndHost
 
     public void SuspendFocusRecovery()
     {
+        _inputHandoff.Stop();
         if (_active is not null) _active.NeedsInitialFocus = false;
         _alignmentTimer.Stop();
     }
@@ -870,7 +878,7 @@ internal sealed class TerminalHost : HwndHost
         FocusActive();
     }
 
-    private bool FocusActiveTerminal()
+    private bool FocusActiveTerminal(bool renewFocus = false)
     {
         if (_active is not { Handle: var hwnd, Container: var container }
             || hwnd == IntPtr.Zero || container == IntPtr.Zero || _surface == IntPtr.Zero
@@ -892,11 +900,18 @@ internal sealed class TerminalHost : HwndHost
             return false;
 
         var site = FindInputSite(hwnd);
-        if (site == IntPtr.Zero) return false;
+        if (site == IntPtr.Zero || !Native.IsWindowVisible(site)) return false;
         var info = new Native.GuiThreadInfo { Size = Marshal.SizeOf<Native.GuiThreadInfo>() };
         bool HasInputFocus() => Native.GetGUIThreadInfo(0, ref info) && (info.Focus == site || Native.IsChild(site, info.Focus));
         var alreadyFocused = HasInputFocus();
         if (TraceFocus) TerminalWindow.Log($"焦点复核 tag={_active.Tag} foreground=0x{Native.GetForegroundWindow():X} outer=0x{hwnd:X} site=0x{site:X} focus=0x{info.Focus:X}");
+        if (renewFocus)
+        {
+            // 多个 WT 共用输入线程。先让宿主接回焦点，给输入法处理失焦的时间，再聚焦新 InputSite。
+            _inputHandoff.Start();
+            Native.SetFocus(root);
+            return false;
+        }
         if (alreadyFocused) return true;
         // SetParent 已连接输入队列。重复 AttachThreadInput 会重置键盘状态。
         if (!IsHostForeground() || _active?.Handle != hwnd) return false;
@@ -906,7 +921,22 @@ internal sealed class TerminalHost : HwndHost
         return restored;
     }
 
-    private void ShowActive()
+    private bool EnsureActiveVisible()
+    {
+        if (_active is not { Handle: var hwnd, Container: var container } active || hwnd == IntPtr.Zero
+            || container == IntPtr.Zero || !Native.IsWindowVisible(container) || Native.GetParent(hwnd) != container)
+            return false;
+        if (Native.IsWindowVisible(hwnd)) return true;
+
+        // WT 可能在接管后才处理启动时的隐藏请求，此时容器可见但终端没有画面。
+        const uint flags = Native.SWP_NOSIZE | Native.SWP_NOMOVE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW;
+        var shown = Native.SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, flags) && Native.IsWindowVisible(hwnd);
+        TerminalWindow.Log($"恢复终端显示 tag={active.Tag} hwnd=0x{hwnd:X} visible={shown}");
+        if (shown && IsHostForeground()) active.NeedsInitialFocus = true;
+        return shown;
+    }
+
+    private void ShowActive(bool renewFocus = false)
     {
         if (_active is not { Handle: var hwnd, Container: var container }
             || hwnd == IntPtr.Zero || container == IntPtr.Zero) return;
@@ -918,7 +948,7 @@ internal sealed class TerminalHost : HwndHost
         _resizeGrips.Raise();
         _alignmentTicks = 0;
         _alignmentTimer.Start();
-        FocusActive();
+        if (EnsureActiveVisible()) FocusActive(renewFocus);
     }
 
     public string OpenSession(string? sessionFile, string cwd, bool activate = true, string? waitForCloseTag = null, bool createdByMcp = false)
@@ -963,6 +993,15 @@ internal sealed class TerminalHost : HwndHost
         || (window.SessionFile is not null && _closing.Any(w =>
             !w.Exited && string.Equals(w.SessionFile, window.SessionFile, StringComparison.OrdinalIgnoreCase)));
 
+    private static bool IsComposing()
+    {
+        // 同一 WT 线程上的新窗口会结束搜狗拼音的组词。只检查组词窗口是否可见。
+        var candidate = IntPtr.Zero;
+        while ((candidate = Native.FindWindowEx(IntPtr.Zero, candidate, "SoPY_Comp", null)) != IntPtr.Zero)
+            if (Native.IsWindowVisible(candidate)) return true;
+        return false;
+    }
+
     private void CaptureLaunchForeground(TerminalWindow window)
     {
         var fg = Native.GetForegroundWindow();
@@ -976,7 +1015,7 @@ internal sealed class TerminalHost : HwndHost
         window.PreserveBackground = !activate;
         try
         {
-            if (!IsClosing(window))
+            if (!IsClosing(window) && (activate || !IsComposing()))
             {
                 CaptureLaunchForeground(window);
                 window.Start();
@@ -1000,24 +1039,15 @@ internal sealed class TerminalHost : HwndHost
     public bool ActivateKey(string key)
     {
         if (!_windows.TryGetValue(key, out var window) || window.Exited) return false;
-        if (window.Handle != IntPtr.Zero && window.Container == IntPtr.Zero)
-        {
-            try { EmbedHandle(window, window.Handle); }
-            catch (Win32Exception error)
-            {
-                StartFailed?.Invoke(key, $"嵌入 Windows Terminal 失败：{error.Message}");
-                return false;
-            }
-        }
         if (!ReferenceEquals(_active, window))
         {
             var previous = _active;
+            SuspendFocusRecovery();
             _active = window;
             window.NeedsInitialFocus = true;
-            ShowActive();
+            ShowActive(renewFocus: true);
             if (previous is not null)
             {
-                previous.NeedsInitialFocus = false;
                 HideContainer(previous);
             }
             PublishState();
@@ -1037,7 +1067,7 @@ internal sealed class TerminalHost : HwndHost
 
     private void HideActive()
     {
-        _alignmentTimer.Stop();
+        SuspendFocusRecovery();
         if (_active is { } current)
         {
             current.NeedsInitialFocus = false;
