@@ -390,6 +390,11 @@ public partial class MainWindow : Window
             _activeKey = file;
             _activeFile = file;
         };
+        Terminal.BackgroundStartFailed += message =>
+        {
+            UpdateNotice.Text = $"后台终端启动失败。{message}";
+            UpdateNotice.Visibility = Visibility.Visible;
+        };
         Terminal.StartFailed += (key, message) =>
         {
             var update = key.StartsWith("update:", StringComparison.Ordinal);
@@ -478,7 +483,7 @@ public partial class MainWindow : Window
         _pendingFocusRestore = Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
         {
             _pendingFocusRestore = null;
-            if (IsActive) Terminal.FocusActive();
+            if (IsActive && !Filter.IsKeyboardFocusWithin) Terminal.FocusActive();
         }));
     }
 
@@ -3066,9 +3071,9 @@ public partial class MainWindow : Window
                 return new HostCommandResult { Ok = false, Action = "open_session", Error = "open_failed" };
             }
 
-            _collapsed.Remove(cwd);
             if (activate)
             {
+                _collapsed.Remove(cwd);
                 EmptyHintOverlay.Visibility = Visibility.Collapsed;
                 _activeCwd = cwd;
                 _activeKey = key;
