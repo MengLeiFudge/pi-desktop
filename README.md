@@ -29,11 +29,11 @@ pi-desktop/
 - Windows Terminal 需启用 `wt.exe` 执行别名，并开启「在标题栏显示终端标题」。
 - 右侧终端直接使用 Windows Terminal 原生渲染、配色、中文输入法与剪贴板（纯截图用 Pi 的 `Alt+V`）。
 - 侧栏支持搜索过滤、工作区拖拽排序、`已归档` 视图一键切换（纯软归档，不挪动 `.jsonl`，收到新消息自动恢复），以及菜单中的「批量归档/删除会话」。
-- 菜单中的「一键更新 Pi」「编译并重开」「导出 EXE…」「导出配置…」「导入配置…」可直接完成工具链更新与跨机迁移。
+- 在侧栏会话行上关闭终端，或右键打开会话菜单重启终端。顶栏「更多操作」中可以更新 Pi、导出或导入配置。
 
 ## 构建与发布
 
-- 顶栏「编译并重开」与根目录 [`rebuild.cmd`](rebuild.cmd) 均调用 [`scripts/rebuild.ps1`](scripts/rebuild.ps1)。
+- 只有从源码目录下的 `out\PiDesk.exe` 启动时，「更多操作」才显示「编译并重开」和「导出 EXE…」。前者与根目录的 [`rebuild.cmd`](rebuild.cmd) 都调用 [`scripts/rebuild.ps1`](scripts/rebuild.ps1)。
 - 脚本会在 `obj\rebuild\` 暂存发布，成功后原子替换 `out\` 并重开新版，同时自动恢复正在运行的会话终端；构建日志位于 `%LOCALAPPDATA%\PiDesk\rebuild\build.log`。
 
 ## MCP / CLI 与 Antigravity (AGY) 集成

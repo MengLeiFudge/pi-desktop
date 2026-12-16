@@ -380,6 +380,11 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        if (directory.Name.Equals("out", StringComparison.OrdinalIgnoreCase) && directory.Parent is { } source
+            && File.Exists(Path.Combine(source.FullName, "PiDesk.csproj"))
+            && File.Exists(Path.Combine(source.FullName, "scripts", "rebuild.ps1")))
+            RebuildMenuItem.Visibility = ExportExeMenuItem.Visibility = Visibility.Visible;
         SourceInitialized += OnWindowSourceInitialized;
         DpiChanged += (_, e) => UpdateWindowInsets(e.NewDpi);
         RestoreWindow();
@@ -1248,7 +1253,6 @@ public partial class MainWindow : Window
 
     private void Render()
     {
-        UpdateTerminalActions();
         var query = Filter.Text.Trim();
         var temporary = Terminal.PendingTerminals();
         var pendings = temporary.Where(item => item.Kind == TerminalKind.Session).ToList();
@@ -1790,7 +1794,6 @@ public partial class MainWindow : Window
         Breadcrumb.Cursor = hasWorkspace ? Cursors.Hand : Cursors.Arrow;
         Breadcrumb.ToolTip = hasWorkspace ? $"{cwd}\n点击复制路径" : null;
         if (!hasWorkspace) CopyPathHint.Visibility = Visibility.Collapsed;
-        UpdateTerminalActions();
     }
 
     private async void OnBreadcrumbClick(object sender, MouseButtonEventArgs e)
@@ -1808,15 +1811,6 @@ public partial class MainWindow : Window
         {
             // 剪贴板被占用时忽略提示
         }
-    }
-
-    private void UpdateTerminalActions()
-    {
-        var key = _activeKey;
-        var hasTerminal = Terminal.IsOpen(key) || Terminal.IsStarting(key);
-        CloseTerminalButton.IsEnabled = hasTerminal;
-        RestartTerminalButton.IsEnabled = key is not null && hasTerminal
-            && RestartAllMenuItem.IsEnabled && Terminal.CanRestart(key);
     }
 
     private void ShowHint(string message)
@@ -2236,7 +2230,6 @@ public partial class MainWindow : Window
         }
 
         RestartAllMenuItem.IsEnabled = false;
-        UpdateTerminalActions();
         try
         {
             RestartAllMenuItem.Header = "正在关闭全部终端…";
@@ -2274,7 +2267,6 @@ public partial class MainWindow : Window
         {
             RestartAllMenuItem.Header = "重启全部终端";
             RestartAllMenuItem.IsEnabled = true;
-            if (IsVisible) UpdateTerminalActions();
         }
         if (!IsVisible) return;
         if (_activeKey is { Length: > 0 } active && Terminal.ActivateKey(active))
@@ -2282,34 +2274,11 @@ public partial class MainWindow : Window
         Refresh();
     }
 
-    private void OnRestartTerminal(object sender, RoutedEventArgs e)
-    {
-        if (_activeKey is not { } key || !RestartTerminalButton.IsEnabled) return;
-        if (Terminal.RestartKey(key) is { Length: > 0 } nextKey)
-        {
-            _activeKey = nextKey;
-            _activeFile = IsTempKey(nextKey) ? null : nextKey;
-            EmptyHintOverlay.Visibility = Visibility.Collapsed;
-        }
-        RefreshUi(force: true);
-    }
-
     private static bool IsTempKey(string key) =>
         key.StartsWith("new:", StringComparison.Ordinal)
         || key.StartsWith("shell:", StringComparison.Ordinal)
         || key.StartsWith("update:", StringComparison.Ordinal)
         || key.StartsWith("check:", StringComparison.Ordinal);
-
-    private void OnCloseTerminal(object sender, RoutedEventArgs e)
-    {
-        if (_activeKey is null) return;
-        Terminal.CloseKey(_activeKey);
-        _activeKey = null;
-        _activeFile = null;
-        SetHeader("未打开会话", "");
-        ShowHint("终端已关闭，会话记录保留，点它还能继续。");
-        RefreshUi(force: true);
-    }
 
     private void OnAddWorkspace(object sender, RoutedEventArgs e)
     {
