@@ -48,7 +48,15 @@ function parseFlags(args) {
   const positional = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === "--json" || a === "--all" || a === "--activate" || a === "--no-expand" || a === "--archive" || a === "--unarchive") {
+    if (a === "--activate" || a.startsWith("--activate=")) {
+      const value = a === "--activate"
+        ? (args[i + 1]?.startsWith("--") ? undefined : args[++i])
+        : a.slice("--activate=".length);
+      if (value !== undefined && value !== "true" && value !== "false") {
+        throw new Error("--activate expects true or false");
+      }
+      flags.activate = value !== "false";
+    } else if (a === "--json" || a === "--all" || a === "--no-expand" || a === "--archive" || a === "--unarchive") {
       flags[a.slice(2)] = true;
     } else if (a.startsWith("--") && i + 1 < args.length) {
       flags[a.slice(2)] = args[++i];
@@ -64,7 +72,7 @@ function usage() {
   node pidesk-ctl.mjs status [--all] [--workspace <dir|name>] [--json] [query]
   node pidesk-ctl.mjs workspaces [--json]
   node pidesk-ctl.mjs models [target] [--json]
-  node pidesk-ctl.mjs open [--cwd <dir>] [--session <id|file>] [--name <title>] [--thinking <level>] [--activate] [--json]
+  node pidesk-ctl.mjs open [--cwd <dir>] [--session <id|file>] [--name <title>] [--thinking <level>] [--activate[=true|false]] [--json]
   node pidesk-ctl.mjs configure <target> [--model <provider/id>] [--thinking <level>] [--name <title>] [--json]
   node pidesk-ctl.mjs send <target> <message> [--mode followUp|steer|idle] [--no-expand] [--timeout ms] [--json]
   node pidesk-ctl.mjs read <target> [--turns N] [--max-chars N] [--json]
@@ -127,7 +135,7 @@ async function main() {
       cwd: flags.cwd,
       sessionId: flags.session && !String(flags.session).endsWith(".jsonl") ? flags.session : undefined,
       sessionFile: flags.session && String(flags.session).endsWith(".jsonl") ? flags.session : undefined,
-      activate: Boolean(flags.activate),
+      activate: flags.activate,
       sessionName: flags.name,
       thinkingLevel: flags.thinking,
     });

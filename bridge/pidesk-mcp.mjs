@@ -320,7 +320,7 @@ async function callTool(name, args = {}) {
         cwd: args.cwd,
         sessionId: args.sessionId,
         sessionFile: args.sessionFile,
-        activate: Boolean(args.activate),
+        activate: args.activate,
         sessionName: args.sessionName,
         thinkingLevel: args.thinkingLevel,
       });

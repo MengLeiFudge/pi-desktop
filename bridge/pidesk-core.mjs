@@ -960,7 +960,7 @@ export async function openSession({
   thinkingLevel,
   waitReadyMs = 15000,
 } = {}) {
-  const payload = { action: "open_session", activate: Boolean(activate) };
+  const payload = { action: "open_session", activate: activate === true };
   if (cwd) payload.cwd = resolve(cwd);
   if (sessionId) payload.sessionId = sessionId;
   if (sessionFile) payload.sessionFile = resolve(sessionFile);
