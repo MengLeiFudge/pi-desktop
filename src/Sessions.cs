@@ -45,19 +45,15 @@ public static class Sessions
     private static readonly object Sync = new();
     private static readonly object ArchivedSync = new();
     private static readonly object McpCreatedSync = new();
-    private static readonly string IndexPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PiDesk", "session-index.json");
+    private static readonly string IndexPath = Path.Combine(App.Storage, "session-index.json");
 
     private static readonly Dictionary<string, (long Length, DateTime Mtime, SessionItem Item)> Cache = LoadIndex();
 
-    private static readonly string NamesPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PiDesk", "session-names.json");
+    private static readonly string NamesPath = Path.Combine(App.Runtime, "session-names.json");
 
-    private static readonly string ArchivedPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PiDesk", "archived-sessions.json");
+    private static readonly string ArchivedPath = Path.Combine(App.Runtime, "archived-sessions.json");
 
-    private static readonly string McpCreatedPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PiDesk", "mcp-sessions.json");
+    private static readonly string McpCreatedPath = Path.Combine(App.Runtime, "mcp-sessions.json");
 
     private static readonly Dictionary<string, string> Names = LoadNames();
     private static readonly Dictionary<string, DateTime> Archived = LoadArchived();
@@ -72,8 +68,11 @@ public static class Sessions
     private static bool _archivedLoadUnreliable;
     private static bool _mcpCreatedLoadUnreliable;
 
-    public static string AgentDir => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".pi", "agent");
+    public static string AgentDir =>
+#if CONPTY_PREVIEW
+        Environment.GetEnvironmentVariable("PI_DESK_PREVIEW_HOME") is { } home ? Path.Combine(home, "agent") :
+#endif
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".pi", "agent");
 
     public static string Root => Path.Combine(AgentDir, "sessions");
 
@@ -100,7 +99,9 @@ public static class Sessions
 
     private static List<WorkspaceItem> LoadCore()
     {
+#if !CONPTY_PREVIEW
         MigrateLegacyTrashOnce();
+#endif
         var byDir = new Dictionary<string, WorkspaceItem>(StringComparer.OrdinalIgnoreCase);
 
         // 根目录枚举失败时抛出，让调用方保留上次完整快照而非误清空侧栏。
@@ -644,7 +645,7 @@ public static class Sessions
     {
         try
         {
-            var termsDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PiDesk", "terms");
+            var termsDir = Path.Combine(App.Runtime, "terms");
             if (!Directory.Exists(termsDir)) return false;
             var fullTarget = Path.GetFullPath(sessionFile);
             foreach (var path in Directory.EnumerateFiles(termsDir, "*.wt.json"))
@@ -1440,7 +1441,35 @@ public static class Sessions
     private static string? Text(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
-    private static string? UserText(JsonElement message)
+    internal static string RecentConversation(string file)
+    {
+        var size = new FileInfo(file).Length;
+        var length = (int)Math.Min(4 * 1024 * 1024, size);
+        var tail = ReadRange(file, size - length, length);
+        var entries = new Stack<string>();
+        var chars = 0;
+        foreach (var line in tail.Split('\n').Reverse())
+        {
+            if (entries.Count >= 100 || chars >= 100_000) break;
+            if (!line.Contains("\"message\"", StringComparison.Ordinal)) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object || Text(root, "type") != "message"
+                    || !root.TryGetProperty("message", out var body) || body.ValueKind != JsonValueKind.Object) continue;
+                var role = Text(body, "role");
+                if (role is not ("user" or "assistant") || MessageText(body) is not { Length: > 0 } text) continue;
+                if (text.Length > 100_000 - chars) text = "…" + text[^(100_000 - chars)..];
+                entries.Push((role == "user" ? "你" : "Pi") + "\n" + text.Trim());
+                chars += text.Length;
+            }
+            catch (JsonException) { } // 末行可能还没写完，首行可能只读到后半段。
+        }
+        return entries.Count == 0 ? "最近的会话记录中还没有可显示的文字。" : string.Join("\n\n", entries);
+    }
+
+    private static string? MessageText(JsonElement message)
     {
         if (!message.TryGetProperty("content", out var content)) return null;
         string raw;
@@ -1465,6 +1494,12 @@ public static class Sessions
             return null;
         }
 
+        return raw;
+    }
+
+    private static string? UserText(JsonElement message)
+    {
+        if (MessageText(message) is not { } raw) return null;
         var stripped = Spaces.Replace(Tags.Replace(raw, " "), " ").Trim();
         return stripped.Length == 0 ? null : stripped;
     }

@@ -1,0 +1,16 @@
+<Window x:Class="PiDesk.SessionHistory"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="800" Height="620" MinWidth="420" MinHeight="280" WindowStartupLocation="CenterOwner"
+        Background="{StaticResource BgBase}" Foreground="{StaticResource Text}"
+        FontFamily="Segoe UI Variable Text, Segoe UI, Microsoft YaHei" FontSize="14">
+  <DockPanel Margin="18">
+    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+      <Button DockPanel.Dock="Right" Style="{StaticResource DialogButton}" Content="刷新" x:Name="RefreshButton" Click="LoadHistory" />
+      <TextBlock Text="只读 · 最多显示最近 100 条已保存的对话文字" TextWrapping="Wrap"
+                 Foreground="{StaticResource Muted}" VerticalAlignment="Center" />
+    </DockPanel>
+    <TextBox x:Name="History" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+             Padding="12" BorderThickness="0" Background="{StaticResource BgSide}" Foreground="{StaticResource Text}" />
+  </DockPanel>
+</Window>

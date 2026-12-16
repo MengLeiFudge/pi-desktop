@@ -21,15 +21,18 @@ import { fileURLToPath } from "node:url";
 const localAppData = process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local");
 const userHome = process.env.USERPROFILE || homedir();
 
-export const piDeskDir = join(localAppData, "PiDesk");
+const preview = existsSync(join(dirname(fileURLToPath(import.meta.url)), "preview", "broker.mjs"));
+const previewHome = preview && process.env.PI_DESK_PREVIEW_HOME;
+export const piDeskDir = previewHome || join(localAppData, preview ? "PiDeskPreview" : "PiDesk");
+const runtimeDir = previewHome || join(localAppData, "PiDesk");
 export const statePath = join(piDeskDir, "state.json");
-export const termsDir = join(piDeskDir, "terms");
+export const termsDir = join(runtimeDir, "terms");
 export const hostCmdDir = join(piDeskDir, "host-cmd");
 export const hostReceiptsDir = join(hostCmdDir, "receipts");
 export const logPath = join(piDeskDir, "log.txt");
-export const namesPath = join(piDeskDir, "session-names.json");
+export const namesPath = join(runtimeDir, "session-names.json");
 
-export const agentDir = join(userHome, ".pi", "agent");
+export const agentDir = previewHome ? join(previewHome, "agent") : join(userHome, ".pi", "agent");
 export const sessionsRoot = join(agentDir, "sessions");
 export const modelsConfigPath = join(agentDir, "models.json");
 export const settingsConfigPath = join(agentDir, "settings.json");
@@ -392,7 +395,7 @@ export function collectLiveSessions({ includeLegacy = true } = {}) {
         existing.model = data.model ?? null;
         existing.thinkingLevel = data.thinkingLevel ?? null;
         existing.sessionName = data.sessionName ?? null;
-        existing.inbox = typeof data.inbox === "string" ? data.inbox : join(piDeskDir, "inbox", tag);
+        existing.inbox = typeof data.inbox === "string" ? data.inbox : join(runtimeDir, "inbox", tag);
         existing.inboxReady = true;
         existing.open = true;
         existing.starting = false;
@@ -859,7 +862,7 @@ export function resolveSession(target, { includeClosed = false } = {}) {
 export async function sendHostCommand(payload, timeoutMs = 10000) {
   const host = getHostStatus();
   if (!host.alive) {
-    throw new Error(`PiDesk host is not running. Launch ${join(selfDir, "PiDesk.exe")} first.`);
+    throw new Error(`PiDesk host is not running. Launch ${join(selfDir, preview ? "PiDesk.Preview.exe" : "PiDesk.exe")} first.`);
   }
 
   const msgId = `${Date.now()}-${randomUUID().slice(0, 8)}`;

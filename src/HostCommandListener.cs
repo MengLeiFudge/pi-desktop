@@ -124,7 +124,7 @@ internal sealed class HostCommandListener : IDisposable
     {
         _dispatcher = dispatcher;
         _handler = handler;
-        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PiDesk", "host-cmd");
+        var root = Path.Combine(App.Storage, "host-cmd");
         _cmdDir = root;
         _receiptsDir = Path.Combine(root, "receipts");
         _pollTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)

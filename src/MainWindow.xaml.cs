@@ -44,7 +44,7 @@ public sealed class SessionVm : INotifyPropertyChanged
     private string _tooltipText = "";
     private bool _active;
     private bool _archived;
-    private bool _hasOrphanWorking;
+    private bool _external;
     private SessionStatus _status;
     private string _timeText = "";
 
@@ -84,10 +84,10 @@ public sealed class SessionVm : INotifyPropertyChanged
         }
     }
 
-    public bool HasOrphanWorking
+    public bool External
     {
-        get => _hasOrphanWorking;
-        set { if (_hasOrphanWorking == value) return; _hasOrphanWorking = value; OnPropertyChanged(nameof(HasOrphanWorking)); }
+        get => _external;
+        set { if (_external == value) return; _external = value; OnPropertyChanged(nameof(External)); }
     }
 
     public string ArchiveTip => Archived ? "取消归档" : "归档会话";
@@ -374,17 +374,20 @@ public partial class MainWindow : Window
     private int _searchLimit = MaxSearchResults;
     private HostCommandListener? _hostCommands;
 
-    private static readonly string StatePath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PiDesk", "window.json");
+    private static readonly string StatePath = Path.Combine(App.Storage, "window.json");
 
     public MainWindow()
     {
         InitializeComponent();
+#if CONPTY_PREVIEW
+        Title = "PiDesk · ConPTY 预览版";
+#else
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         if (directory.Name.Equals("out", StringComparison.OrdinalIgnoreCase) && directory.Parent is { } source
             && File.Exists(Path.Combine(source.FullName, "PiDesk.csproj"))
             && File.Exists(Path.Combine(source.FullName, "scripts", "rebuild.ps1")))
             RebuildMenuItem.Visibility = ExportExeMenuItem.Visibility = Visibility.Visible;
+#endif
         SourceInitialized += OnWindowSourceInitialized;
         DpiChanged += (_, e) => UpdateWindowInsets(e.NewDpi);
         RestoreWindow();
@@ -421,7 +424,7 @@ public partial class MainWindow : Window
         Terminal.Alert += message =>
         {
             TerminalWindow.Log(message);
-            MessageBox.Show(this, message + "\n\n建议先关掉其中一个终端再继续。", "会话重复",
+            MessageBox.Show(this, message, "终端提示",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
         };
         // 启动时不阻塞 UI 线程扫盘：先完成首帧渲染，再重接脱离终端，然后才启动监听/轮询/宿主命令，彻底杜绝启动竞态。
@@ -673,6 +676,9 @@ public partial class MainWindow : Window
             var saved = JsonSerializer.Deserialize<WindowStateData>(File.ReadAllText(StatePath));
             if (saved is null) return;
             if (saved.FontSize is >= 12 and <= 20) FontSize = saved.FontSize;
+#if CONPTY_PREVIEW
+            if (saved.TerminalPoints is >= 7 and <= 36) Terminal.SetTerminalFontSize(saved.TerminalPoints);
+#endif
             var screen = SystemParameters.WorkArea;
             if (saved.Width >= 600 && saved.Height >= 400)
             {
@@ -732,6 +738,9 @@ public partial class MainWindow : Window
                 Height = area.Height,
                 Maximized = WindowState == WindowState.Maximized,
                 FontSize = FontSize,
+#if CONPTY_PREVIEW
+                TerminalPoints = Terminal.TerminalPoints,
+#endif
                 Sidebar = sidebarWidth,
                 SidebarCollapsed = collapsed,
                 Collapsed = _collapsed.ToList(),
@@ -756,6 +765,9 @@ public partial class MainWindow : Window
         public double Height { get; set; }
         public bool Maximized { get; set; }
         public double FontSize { get; set; }
+#if CONPTY_PREVIEW
+        public int TerminalPoints { get; set; }
+#endif
         public double Sidebar { get; set; }
         public bool SidebarCollapsed { get; set; }
         public List<string>? Collapsed { get; set; }
@@ -764,7 +776,13 @@ public partial class MainWindow : Window
 
     private async Task OpenFromCommandLineAsync()
     {
-        RestoreDetachedTerminals();
+#if CONPTY_PREVIEW
+        var restored = await Terminal.ConnectAndRestoreAsync();
+        if (_closed) return;
+        RestoreDetachedTerminals(restored);
+#else
+        RestoreDetachedTerminals(Terminal.ReattachDetached());
+#endif
         var arguments = Environment.GetCommandLineArgs();
         for (var index = 1; index < arguments.Length - 1; index += 1)
         {
@@ -805,9 +823,9 @@ public partial class MainWindow : Window
         }
     });
 
-    private void RestoreDetachedTerminals()
+    private void RestoreDetachedTerminals((int Count, string? ActiveKey) restored)
     {
-        var (reattached, activeKey) = Terminal.ReattachDetached();
+        var (reattached, activeKey) = restored;
         if (reattached == 0) return;
 
         if (activeKey is not null)
@@ -1722,20 +1740,19 @@ public partial class MainWindow : Window
         var starting = Terminal.IsStarting(session.File);
         var open = Terminal.IsOpen(session.File);
         var external = Terminal.ExternalTermsFor(session.File);
-        var orphanWorking = external.Any(e => e.WorkingSince is not null);
         var since = Terminal.WorkingSince(session.File);
         vm.Status = starting ? SessionStatus.Starting
             : since is not null ? SessionStatus.Working
             : (open || external.Count > 0) ? SessionStatus.Idle : SessionStatus.Closed;
-        vm.HasOrphanWorking = orphanWorking;
+        vm.External = external.Count > 0 && !open && !starting;
         vm.Caption = session.Caption;
         var shortId = ShortIdFor(session, displayIds);
         var summary = string.IsNullOrWhiteSpace(session.Detail) ? "" : $"\n\n首句  {session.Detail}";
         var externalHint = external.Count == 0
             ? ""
-            : "\n\n⚠ 异常终端（后台无窗口孤儿 Pi 仍在工作）："
+            : "\n\n其他终端中的 Pi："
               + string.Join("，", external.Select(e => $"{e.Tag[..8]} (PID {e.Pid} · {(e.WorkingSince is not null ? "工作中" : "空闲")})"))
-              + "\n该会话正在后台运行。点击右侧停止按钮可请求 Pi 退出。";
+              + "\n可右键只读查看最近对话，原终端会继续运行。";
         vm.TooltipText = $"{session.Caption}\n会话 ID  {shortId} · {vm.StateTip}{summary}{externalHint}\n\n工作目录  {session.Cwd}\n会话文件  {session.File}";
         vm.UpdatedAt = session.UpdatedAt;
         vm.WorkingSince = since;
@@ -1862,7 +1879,13 @@ public partial class MainWindow : Window
     private void OnSettings(object sender, RoutedEventArgs e)
     {
         var dialog = new SettingsDialog(FontSize) { Owner = this };
-        if (dialog.ShowDialog() != true || dialog.SelectedSize == FontSize) return;
+#if CONPTY_PREVIEW
+        dialog.TerminalPoints = Terminal.TerminalPoints;
+#endif
+        if (dialog.ShowDialog() != true) return;
+#if CONPTY_PREVIEW
+        Terminal.SetTerminalFontSize(dialog.TerminalPoints);
+#endif
         FontSize = dialog.SelectedSize;
         SaveWindow();
     }
@@ -2579,6 +2602,11 @@ public partial class MainWindow : Window
     {
         if (InsideButton(e.OriginalSource)) return;
         if (sender is not FrameworkElement { DataContext: SessionVm session }) return;
+        if (session.External && session.File is { } file && Terminal.HasExternalLive(file))
+        {
+            new SessionHistory(file, session.Caption) { Owner = this }.Show();
+            return;
+        }
         if (Filter.IsKeyboardFocusWithin && IsActive) Keyboard.ClearFocus();
         if (string.Equals(session.Key, _activeKey, StringComparison.OrdinalIgnoreCase) && Terminal.IsOpen(session.Key))
             Terminal.FocusActive(renewFocus: true);
@@ -2611,8 +2639,17 @@ public partial class MainWindow : Window
                     : $"该会话存在后台未托管 Pi 进程：\n{detail}\n\n确定要终止这些后台进程吗？";
                 if (MessageBox.Show(this, warnText, "终止后台未托管 Pi", MessageBoxButton.OKCancel, MessageBoxImage.Warning) == MessageBoxResult.OK)
                 {
-                    if (Terminal.RevalidateExternalsBeforeOpen(extFile, externals) != ExternalTakeoverResult.Clear)
-                        MessageBox.Show(this, "终端尚未确认退出。请在原终端关闭 Pi 后重试。", "后台会话仍在运行");
+                    var result = Terminal.RevalidateExternalsBeforeOpen(extFile, externals);
+                    if (result != ExternalTakeoverResult.Clear)
+                    {
+                        var reason = result switch
+                        {
+                            ExternalTakeoverResult.HasLiveWindow => "检测到其他宿主、终端窗口或待恢复记录，未发送退出请求。请在原面板关闭该终端。",
+                            ExternalTakeoverResult.KillFailed => "未能在 1.5 秒内确认退出。请稍后查看会话状态，或在原终端停止任务。",
+                            _ => "进程状态已变化或无法核实，请刷新后重试。",
+                        };
+                        MessageBox.Show(this, reason, "后台会话");
+                    }
                     RefreshUi(force: true);
                 }
                 return;
@@ -2635,6 +2672,8 @@ public partial class MainWindow : Window
         if (sender is not ContextMenu { PlacementTarget: FrameworkElement { DataContext: SessionVm session } } menu) return;
         foreach (var item in menu.Items)
         {
+            if (item is MenuItem { Tag: "History" } history)
+                history.Visibility = session.File is null ? Visibility.Collapsed : Visibility.Visible;
             if (item is MenuItem { Tag: "ToggleArchive" } mi)
             {
                 mi.Header = session.Archived ? "取消归档" : "归档会话";
@@ -2738,6 +2777,12 @@ public partial class MainWindow : Window
         (sender as MenuItem)?.Parent is ContextMenu { PlacementTarget: FrameworkElement { DataContext: SessionVm session } }
             ? session
             : null;
+
+    private void OnSessionMenuHistory(object sender, RoutedEventArgs e)
+    {
+        if (MenuSession(sender) is { File: { } file } session)
+            new SessionHistory(file, session.Caption) { Owner = this }.Show();
+    }
 
     private void OnSessionMenuRestart(object sender, RoutedEventArgs e)
     {

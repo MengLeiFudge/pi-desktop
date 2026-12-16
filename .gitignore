@@ -3,6 +3,7 @@ bin/
 obj/
 out/
 dist/
+node_modules/
 
 # Local scratch / backup / IDE files
 .codex/

@@ -13,6 +13,20 @@
     <ApplicationIcon>resources\app.ico</ApplicationIcon>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(ConPtyPreview)' == 'true'">
+    <DefineConstants>$(DefineConstants);CONPTY_PREVIEW</DefineConstants>
+    <AssemblyName>PiDesk.Preview</AssemblyName>
+    <OutputPath>bin\Preview\</OutputPath>
+    <IntermediateOutputPath>obj\Preview\</IntermediateOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(ConPtyPreview)' == 'true'">
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+    <Content Include="preview\*.mjs" Link="preview\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="preview\terminal.html;preview\terminal.js;preview\node_modules\@xterm\xterm\lib\xterm.js;preview\node_modules\@xterm\xterm\css\xterm.css;preview\node_modules\@xterm\addon-fit\lib\addon-fit.js" Link="web\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="preview\node_modules\**\*" Exclude="preview\node_modules\**\*.pdb;preview\node_modules\**\*.map;preview\node_modules\node-pty\src\**;preview\node_modules\node-pty\deps\**;preview\node_modules\node-pty\third_party\**;preview\node_modules\node-pty\prebuilds\win32-arm64\**;preview\node_modules\node-pty\prebuilds\darwin*\**" Link="%(Identity)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <Page Remove="src\App.xaml" />
     <ApplicationDefinition Include="src\App.xaml" />

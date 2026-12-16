@@ -1,0 +1,173 @@
+import { parentPort } from "node:worker_threads";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const { Terminal } = require("@xterm/headless");
+const { SerializeAddon } = require("@xterm/addon-serialize");
+
+const SCROLLBACK = 1000;
+const DEFAULT_COLS = 80;
+const DEFAULT_ROWS = 24;
+
+/** @type {Map<string, {tag: string, ops: Array<(q: any) => any>, running: boolean, state: any}>} */
+const queues = new Map();
+
+function post(message) {
+  try {
+    parentPort.postMessage(message);
+  } catch {
+    // Parent is gone; nothing left to notify.
+  }
+}
+
+function createState(tag, cols, rows) {
+  const terminal = new Terminal({
+    cols: cols > 0 ? cols : DEFAULT_COLS,
+    rows: rows > 0 ? rows : DEFAULT_ROWS,
+    scrollback: SCROLLBACK,
+    allowProposedApi: true,
+    convertEol: false,
+    cursorBlink: false,
+  });
+  const serializeAddon = new SerializeAddon();
+  terminal.loadAddon(serializeAddon);
+  // Headless xterm answers DA/DSR/OSC queries through onData; forward those replies to the PTY.
+  const onData = terminal.onData((data) => {
+    if (typeof data === "string" && data.length > 0) {
+      post({ type: "reply", tag, data });
+    }
+  });
+  return { terminal, serializeAddon, onData };
+}
+
+function disposeState(state) {
+  if (!state) return;
+  try {
+    state.onData?.dispose?.();
+  } catch {}
+  try {
+    state.serializeAddon?.dispose?.();
+  } catch {}
+  try {
+    state.terminal?.dispose?.();
+  } catch {}
+}
+
+function enqueue(tag, op) {
+  let q = queues.get(tag);
+  if (!q) {
+    q = { tag, ops: [], running: false, state: null };
+    queues.set(tag, q);
+  }
+  q.ops.push(op);
+  if (!q.running) void drainQueue(q);
+}
+
+async function drainQueue(q) {
+  q.running = true;
+  try {
+    while (q.ops.length > 0) {
+      const op = q.ops.shift();
+      try {
+        await op(q);
+      } catch (err) {
+        post({ type: "error", tag: q.tag, message: String(err?.message ?? err) });
+      }
+    }
+  } finally {
+    q.running = false;
+    if (q.ops.length === 0 && !q.state && queues.get(q.tag) === q) {
+      queues.delete(q.tag);
+    }
+  }
+}
+
+function writeTerminal(terminal, data) {
+  return new Promise((resolve) => {
+    terminal.write(data, () => resolve());
+  });
+}
+
+function handleMessage(message) {
+  if (!message || typeof message !== "object") return;
+  const tag = typeof message.tag === "string" ? message.tag : "";
+  if (!tag) return;
+
+  switch (message.type) {
+    case "create": {
+      const cols = Number.isInteger(message.cols) && message.cols > 0 ? message.cols : DEFAULT_COLS;
+      const rows = Number.isInteger(message.rows) && message.rows > 0 ? message.rows : DEFAULT_ROWS;
+      enqueue(tag, (q) => {
+        if (q.state) {
+          disposeState(q.state);
+          q.state = null;
+        }
+        q.state = createState(tag, cols, rows);
+      });
+      break;
+    }
+    case "data": {
+      if (typeof message.data !== "string" || message.data.length === 0) return;
+      const data = message.data;
+      enqueue(tag, async (q) => {
+        if (!q.state) {
+          post({ type: "ack", tag, bytes: data.length });
+          return;
+        }
+        await writeTerminal(q.state.terminal, data);
+        post({ type: "ack", tag, bytes: data.length });
+      });
+      break;
+    }
+    case "resize": {
+      const cols = Number.isInteger(message.cols) && message.cols > 0 ? message.cols : 0;
+      const rows = Number.isInteger(message.rows) && message.rows > 0 ? message.rows : 0;
+      if (!cols || !rows) return;
+      enqueue(tag, (q) => {
+        if (!q.state) return;
+        q.state.terminal.resize(cols, rows);
+      });
+      break;
+    }
+    case "snapshot": {
+      const id = message.id;
+      enqueue(tag, (q) => {
+        if (!q.state) {
+          post({ type: "snapshot", tag, id, data: "", cols: 0, rows: 0 });
+          return;
+        }
+        const { terminal, serializeAddon } = q.state;
+        let data = "";
+        try {
+          data = serializeAddon.serialize({ scrollback: SCROLLBACK });
+          // xterm 6 的快照不包含 DECTCEM，补回应用要求隐藏的光标。
+          if (terminal._core?.coreService?.isCursorHidden) data += "\x1b[?25l";
+        } catch (err) {
+          post({ type: "error", tag, message: String(err?.message ?? err) });
+        }
+        post({
+          type: "snapshot",
+          tag,
+          id,
+          data: typeof data === "string" ? data : "",
+          cols: terminal.cols,
+          rows: terminal.rows,
+        });
+      });
+      break;
+    }
+    case "dispose": {
+      enqueue(tag, (q) => {
+        if (q.state) {
+          disposeState(q.state);
+          q.state = null;
+        }
+      });
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+parentPort.on("message", handleMessage);

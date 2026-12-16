@@ -32,6 +32,23 @@ pi-desktop/
 - 侧栏支持搜索过滤、工作区拖拽排序、`已归档` 视图一键切换（纯软归档，不挪动 `.jsonl`，收到新消息自动恢复），以及菜单中的「批量归档/删除会话」。
 - 在侧栏会话行上关闭终端，或右键打开会话菜单重启终端。顶栏「更多操作」中可以更新 Pi、导出或导入配置。
 
+## ConPTY 预览版（Windows x64）
+
+预览版沿用 WPF 侧栏，右侧用 WebView2 和 xterm.js 显示选中的终端。独立的 Node.js 进程托管 ConPTY，后台会话各自保留屏幕和最多 1000 行滚动记录。点击窗口的关闭按钮后，终端继续运行。再次打开预览版即可接回。要结束所有预览版终端，请选「更多操作 → 退出并关闭全部终端」。系统重启或后台进程退出后，未保存的终端内容会丢失。
+
+在安装了 .NET 10 SDK、WebView2 Runtime、Node.js x64 和 Pi 的机器上，从仓库根目录执行以下命令。
+
+```powershell
+npm ci --prefix preview --ignore-scripts
+dotnet publish PiDesk.csproj -c Release -p:ConPtyPreview=true -o dist/PiDesk-Preview
+.\dist\PiDesk-Preview\PiDesk.Preview.exe
+```
+
+- 预览版和 WT 版可同时运行。两者共用 Pi 会话文件、归档信息和终端状态，窗口设置、索引和控制命令分开保存。预览版的窗口设置和后台连接密钥位于 `%LOCALAPPDATA%\PiDeskPreview`。
+- 点击标有「外部」的会话可只读查看最近对话。只读取文件末尾 4 MiB 中最多 100 条已保存的用户和助手文字，不显示原终端的实时画面。
+- 预览版终端默认使用 Cascadia Mono、12 磅和 Campbell 配色。在「更多操作 → 设置」里调整所有预览终端的字号，也可用 `Ctrl + 滚轮` 缩放，`Ctrl+0` 复位。
+- 要让 AGY 在预览版创建会话，使用 `dist\PiDesk-Preview\pidesk-mcp.mjs`。原先的 `out\pidesk-mcp.mjs` 仍向 WT 版发送面板命令。
+
 ## 构建与发布
 
 - 只有从源码目录下的 `out\PiDesk.exe` 启动时，「更多操作」才显示「编译并重开」和「导出 EXE…」。前者与根目录的 [`rebuild.cmd`](rebuild.cmd) 都调用 [`scripts/rebuild.ps1`](scripts/rebuild.ps1)。

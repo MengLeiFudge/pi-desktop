@@ -340,7 +340,7 @@ internal sealed class TerminalWindow
     {
     }
 
-    private TerminalWindow(string key, string cwd, TerminalKind kind, string? sessionFile, string tag, DateTime startedAt)
+    internal TerminalWindow(string key, string cwd, TerminalKind kind, string? sessionFile, string tag, DateTime startedAt)
     {
         Key = key;
         Cwd = cwd;
@@ -380,8 +380,14 @@ internal sealed class TerminalWindow
     public bool CloseSent { get; set; }
     public DateTime? CloseSentAt { get; set; }
     public bool CloseTimedOut { get; set; }
+#if CONPTY_PREVIEW
+    public bool Ready { get; set; }
+    public bool Exited { get; set; }
+#else
+    public bool Ready => Handle != IntPtr.Zero;
     public bool Exited => Handle != IntPtr.Zero && (!Native.IsWindow(Handle)
         || (Container != IntPtr.Zero ? Native.GetParent(Handle) != Container : ReadWindowTitle(Handle) != Title));
+#endif
     public int? LaunchExitCode => _launcher is { HasExited: true } proc ? proc.ExitCode : null;
     public DateTime? WorkingSince { get; set; }
 
@@ -406,6 +412,15 @@ internal sealed class TerminalWindow
             "--startingDirectory", Cwd,
             "--title", Title, "--suppressApplicationTitle", "--inheritEnvironment",
         });
+        AppendCommand(args, start.Environment);
+        foreach (var arg in args) start.ArgumentList.Add(arg.Replace(";", "\\;", StringComparison.Ordinal));
+        _launcher = Process.Start(start) ?? throw new InvalidOperationException("Windows Terminal 未启动。");
+        LaunchedAt = DateTime.Now;
+        Log($"请求 Windows Terminal tag={Tag} cwd={Cwd} session={SessionFile ?? "新终端"}");
+    }
+
+    internal void AppendCommand(List<string> args, IDictionary<string, string?> environment)
+    {
         if (Kind == TerminalKind.Shell)
         {
             args.AddRange(Shell.Interactive);
@@ -416,7 +431,7 @@ internal sealed class TerminalWindow
             var wrapper = Path.Combine(AppContext.BaseDirectory, "pidesk-update-terminal.mjs");
             if (!File.Exists(bootstrap)) throw new FileNotFoundException("缺少 PiDesk 更新引导脚本，请重新发布应用。", bootstrap);
             if (!File.Exists(wrapper)) throw new FileNotFoundException("缺少 PiDesk 更新终端脚本，请重新发布应用。", wrapper);
-            start.Environment.Remove("PI_OFFLINE");
+            environment.Remove("PI_OFFLINE");
             args.AddRange(new[]
             {
                 Shell.WindowsPowerShell, "-NoLogo", "-ExecutionPolicy", "Bypass",
@@ -440,20 +455,16 @@ internal sealed class TerminalWindow
         {
             var extension = Path.Combine(AppContext.BaseDirectory, "pidesk-terminal-status.ts");
             if (!File.Exists(extension)) throw new FileNotFoundException("缺少 PiDesk 会话状态扩展，请重新发布应用。", extension);
-            start.Environment["PI_DESK"] = "1";
+            environment["PI_DESK"] = "1";
             // 保留模型目录的在线刷新，只跳过 Pi 启动时的版本检查。
-            start.Environment["PI_SKIP_VERSION_CHECK"] = "1";
-            start.Environment["PI_DESK_WINDOW_TOKEN"] = Tag;
+            environment["PI_SKIP_VERSION_CHECK"] = "1";
+            environment["PI_DESK_WINDOW_TOKEN"] = Tag;
             var piArgs = new List<string> { "--extension", extension };
             if (SessionFile is not null) piArgs.AddRange(new[] { "--session", SessionFile });
             var launch = Shell.ResolvePiLaunch(piArgs);
-            if (launch.ManagedInstallRoot is { } installRoot) start.Environment["PI_MANAGED_INSTALL_ROOT"] = installRoot;
+            if (launch.ManagedInstallRoot is { } installRoot) environment["PI_MANAGED_INSTALL_ROOT"] = installRoot;
             args.AddRange(launch.Command);
         }
-        foreach (var arg in args) start.ArgumentList.Add(arg.Replace(";", "\\;", StringComparison.Ordinal));
-        _launcher = Process.Start(start) ?? throw new InvalidOperationException("Windows Terminal 未启动。");
-        LaunchedAt = DateTime.Now;
-        Log($"请求 Windows Terminal tag={Tag} cwd={Cwd} session={SessionFile ?? "新终端"}");
     }
 
     public IntPtr FindHandle() => FindHandle(Title);
@@ -522,7 +533,7 @@ internal sealed class TerminalWindow
     {
         try
         {
-            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PiDesk");
+            var dir = App.Storage;
             Directory.CreateDirectory(dir);
             File.AppendAllText(Path.Combine(dir, "log.txt"), $"{DateTime.Now:HH:mm:ss} {message}{Environment.NewLine}");
         }
@@ -533,15 +544,17 @@ internal sealed class TerminalWindow
     }
 }
 
-internal sealed class TerminalHost : HwndHost
+#if CONPTY_PREVIEW
+internal sealed partial class TerminalHost : TerminalView
+#else
+internal sealed partial class TerminalHost : HwndHost
+#endif
 {
     private static readonly TimeSpan AttachTimeout = TimeSpan.FromSeconds(12);
-    private static readonly string TermsDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PiDesk", "terms");
-    private static readonly string StatePath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PiDesk", "state.json");
+    private static readonly string TermsDir = Path.Combine(App.Runtime, "terms");
+    private static readonly string StatePath = Path.Combine(App.Storage, "state.json");
     private static readonly string DetachedPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PiDesk", "detached.json");
+        App.Runtime, "detached.json");
 
     public bool CloseAllOnExit { get; set; }
     private readonly Dictionary<string, TerminalWindow> _windows = new(StringComparer.OrdinalIgnoreCase);
@@ -550,6 +563,7 @@ internal sealed class TerminalHost : HwndHost
     private readonly HashSet<string> _warnedDuplicates = new(StringComparer.OrdinalIgnoreCase);
     private DateTime _lastExternalScanUtc = DateTime.MinValue;
     private readonly List<TerminalWindow> _closing = new();
+#if !CONPTY_PREVIEW
     private readonly DispatcherTimer _attachTimer = new() { Interval = TimeSpan.FromMilliseconds(25) };
     private static readonly bool TraceFocus = Environment.GetEnvironmentVariable("PI_DESK_TRACE_FOCUS") == "1";
     private readonly DispatcherTimer _inputHandoff = new() { Interval = TimeSpan.FromMilliseconds(70) };
@@ -562,10 +576,11 @@ internal sealed class TerminalHost : HwndHost
     private bool _interactiveResize;
     private readonly ResizeGrips _resizeGrips;
     private int _alignmentTicks;
+    private IntPtr _surface;
+#endif
     private TerminalWindow? _active;
     private bool _hostMinimized;
     private bool _externalScanComplete;
-    private IntPtr _surface;
     private string _lastStateJson = "";
 
     public event Action<string, string>? SessionRebound;
@@ -573,6 +588,7 @@ internal sealed class TerminalHost : HwndHost
     public event Action<string, string>? StartFailed;
     public event Action<string>? BackgroundStartFailed;
 
+#if !CONPTY_PREVIEW
     public TerminalHost()
     {
         _resizeGrips = new ResizeGrips(() => FocusActive());
@@ -951,6 +967,7 @@ internal sealed class TerminalHost : HwndHost
         if (EnsureActiveVisible()) FocusActive(renewFocus);
     }
 
+#endif
     public string OpenSession(string? sessionFile, string cwd, bool activate = true, string? waitForCloseTag = null, bool createdByMcp = false)
     {
         var key = sessionFile ?? $"new:{Guid.NewGuid():N}";
@@ -993,6 +1010,7 @@ internal sealed class TerminalHost : HwndHost
         || (window.SessionFile is not null && _closing.Any(w =>
             !w.Exited && string.Equals(w.SessionFile, window.SessionFile, StringComparison.OrdinalIgnoreCase)));
 
+#if !CONPTY_PREVIEW
     private static bool IsComposing()
     {
         // 同一 WT 线程上的新窗口会结束搜狗拼音的组词。只检查组词窗口是否可见。
@@ -1127,6 +1145,7 @@ internal sealed class TerminalHost : HwndHost
         return false;
     }
 
+#endif
     public string? RestartKey(string key, bool activate = true)
     {
         if (!_windows.TryGetValue(key, out var window) || window.Kind is TerminalKind.Update or TerminalKind.Check) return null;
@@ -1135,7 +1154,7 @@ internal sealed class TerminalHost : HwndHost
         CloseKey(key);
         var next = window.Kind == TerminalKind.Shell
             ? OpenShell(window.Cwd, show, waitForCloseTag: oldTag)
-            : OpenSession(window.SessionFile, window.Cwd, show, waitForCloseTag: oldTag);
+            : OpenSession(window.SessionFile, window.Cwd, show, waitForCloseTag: oldTag, createdByMcp: window.CreatedByMcp);
         return next.Length == 0 ? null : next;
     }
 
@@ -1266,8 +1285,9 @@ internal sealed class TerminalHost : HwndHost
         var tags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            if (!File.Exists(StatePath)) return tags;
-            using var doc = JsonDocument.Parse(File.ReadAllText(StatePath));
+            var otherState = Path.Combine(App.Runtime, "state.json");
+            if (!File.Exists(otherState)) return tags;
+            using var doc = JsonDocument.Parse(File.ReadAllText(otherState));
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return tags;
             if (!root.TryGetProperty("pid", out var pidEl) || pidEl.ValueKind != JsonValueKind.Number || !pidEl.TryGetInt32(out var hostPid))
@@ -1382,14 +1402,14 @@ internal sealed class TerminalHost : HwndHost
         _windows.Values
             .Where(w => !w.Exited && !string.Equals(w.Key, w.SessionFile, StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(w => w.StartedAt)
-            .Select(w => new PendingTerminalInfo(w.Key, w.Cwd, w.Kind, w.StartedAt, w.Handle == IntPtr.Zero, w.WorkingSince is not null))
+            .Select(w => new PendingTerminalInfo(w.Key, w.Cwd, w.Kind, w.StartedAt, !w.Ready, w.WorkingSince is not null))
             .ToList();
 
     public bool IsOpen(string? key) =>
-        key is not null && _windows.TryGetValue(key, out var window) && !window.Exited && window.Handle != IntPtr.Zero;
+        key is not null && _windows.TryGetValue(key, out var window) && !window.Exited && window.Ready;
 
     public bool IsStarting(string? key) =>
-        key is not null && _windows.TryGetValue(key, out var window) && !window.Exited && window.Handle == IntPtr.Zero;
+        key is not null && _windows.TryGetValue(key, out var window) && !window.Exited && !window.Ready;
 
     public bool IsWorking(string? key) => WorkingSince(key) is not null;
 
@@ -1539,8 +1559,8 @@ internal sealed class TerminalHost : HwndHost
             tag = window.Tag;
             cwd = window.Cwd;
             sessionFile = window.SessionFile;
-            starting = window.Handle == IntPtr.Zero;
-            open = window.Handle != IntPtr.Zero;
+            starting = !window.Ready;
+            open = window.Ready;
             active = ReferenceEquals(_active, window);
             return true;
         }
@@ -1553,6 +1573,7 @@ internal sealed class TerminalHost : HwndHost
         return false;
     }
 
+#if !CONPTY_PREVIEW
     public (bool Success, string? Error, RebuildSession[] Fallback) DetachAll(string? activeKey)
     {
         if (_windows.Count == 0 && _closing.Count == 0)
@@ -1816,6 +1837,7 @@ internal sealed class TerminalHost : HwndHost
         }
     }
 
+#endif
     private static void DeleteFileQuiet(string path)
     {
         try
@@ -1828,6 +1850,7 @@ internal sealed class TerminalHost : HwndHost
         }
     }
 
+#if !CONPTY_PREVIEW
     public void Shutdown(bool clearDetached = false)
     {
         _attachTimer.Stop();
@@ -1842,6 +1865,7 @@ internal sealed class TerminalHost : HwndHost
         PublishState(alive: false);
     }
 
+#endif
     private void PublishState(bool alive = true)
     {
         try
@@ -1857,8 +1881,8 @@ internal sealed class TerminalHost : HwndHost
                     cwd = w.Cwd,
                     sessionFile = w.SessionFile,
                     startedAt = w.StartedAt,
-                    starting = w.Handle == IntPtr.Zero,
-                    open = w.Handle != IntPtr.Zero,
+                    starting = !w.Ready,
+                    open = w.Ready,
                     workingSince = w.WorkingSince,
                     active = !_hostMinimized && ReferenceEquals(_active, w),
                     createdByMcp = w.CreatedByMcp,

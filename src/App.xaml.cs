@@ -10,6 +10,17 @@ namespace PiDesk;
 
 public partial class App : Application
 {
+#if CONPTY_PREVIEW
+    internal static readonly string Storage = Environment.GetEnvironmentVariable("PI_DESK_PREVIEW_HOME")
+        ?? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PiDeskPreview");
+    internal static readonly string Runtime = Environment.GetEnvironmentVariable("PI_DESK_PREVIEW_HOME")
+        ?? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PiDesk");
+    private const string InstanceName = "PiDesk.Preview";
+#else
+    internal static readonly string Storage = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PiDesk");
+    internal static readonly string Runtime = Storage;
+    private const string InstanceName = "PiDesk";
+#endif
     private Mutex? _hostMutex;
     private bool _ownsHostMutex;
 
@@ -26,7 +37,7 @@ public partial class App : Application
         {
             using var identity = WindowsIdentity.GetCurrent();
             var sid = identity.User?.Value ?? throw new InvalidOperationException("无法读取当前用户 SID。");
-            var mutexName = $@"Global\PiDesk.HostInstance.{sid}";
+            var mutexName = $@"Global\{InstanceName}.HostInstance.{sid}";
             _hostMutex = new Mutex(initiallyOwned: true, mutexName, out createdNew);
         }
         catch (Exception error)
@@ -96,7 +107,7 @@ public partial class App : Application
             var deadline = DateTime.UtcNow.AddSeconds(2);
             while (true)
             {
-                foreach (var proc in Process.GetProcessesByName("PiDesk"))
+                foreach (var proc in Process.GetProcessesByName(InstanceName))
                 {
                     using (proc)
                     {
