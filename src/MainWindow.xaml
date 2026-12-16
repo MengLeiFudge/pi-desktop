@@ -347,9 +347,9 @@
           <ColumnDefinition Width="*" />
           <ColumnDefinition Width="Auto" />
         </Grid.ColumnDefinitions>
-        <TextBlock x:Name="WorkspaceText" MaxWidth="180" FontSize="13" Foreground="{StaticResource Muted}"
+        <TextBlock x:Name="WorkspaceText" MaxWidth="180" Foreground="{StaticResource Muted}"
                    TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
-        <TextBlock x:Name="WorkspaceSeparator" Grid.Column="1" Text="/" Margin="7,0" FontSize="13"
+        <TextBlock x:Name="WorkspaceSeparator" Grid.Column="1" Text="/" Margin="7,0"
                    Foreground="{StaticResource Faint}" Visibility="Collapsed" />
         <TextBlock x:Name="TitleText" Grid.Column="2" Text="未打开会话"
                    Foreground="{StaticResource Text}" MaxWidth="520" TextTrimming="CharacterEllipsis" />
@@ -363,6 +363,7 @@
                 Click="OnDropdownButtonClick" ToolTip="更多操作">
           <Button.ContextMenu>
             <ContextMenu>
+              <MenuItem Header="设置…" Click="OnSettings" />
               <MenuItem Header="一键更新 Pi" Click="OnUpdatePi" />
               <MenuItem x:Name="RebuildMenuItem" Visibility="Collapsed" Header="编译并重开" Click="OnRebuildClick" />
               <MenuItem x:Name="RestartAllMenuItem" Header="重启全部终端" Click="OnRestartAllTerminals" />

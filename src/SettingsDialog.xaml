@@ -1,0 +1,35 @@
+<Window x:Class="PiDesk.SettingsDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="设置" Width="440" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{StaticResource BgBase}" Foreground="{StaticResource Text}"
+        FontFamily="Segoe UI Variable Text, Segoe UI, Microsoft YaHei" FontSize="14"
+        UseLayoutRounding="True">
+  <StackPanel Margin="22,20">
+    <DockPanel>
+      <TextBlock Text="侧栏和标题字号" FontWeight="SemiBold" />
+      <TextBlock Text="{Binding Value, ElementName=SizeSlider}" HorizontalAlignment="Right"
+                 Foreground="{StaticResource Accent}" />
+    </DockPanel>
+    <Slider x:Name="SizeSlider" AutomationProperties.Name="侧栏和标题字号"
+            Minimum="12" Maximum="20" TickFrequency="1" IsSnapToTickEnabled="True"
+            SmallChange="1" LargeChange="1" Margin="0,12,0,10" />
+    <Border Background="{StaticResource BgSide}" CornerRadius="6" Padding="12,0" Height="50">
+      <TextBlock Text="工作区 · 会话标题 PiDesk" VerticalAlignment="Center"
+                 FontSize="{Binding Value, ElementName=SizeSlider}" />
+    </Border>
+    <TextBlock Text="终端字号" FontWeight="SemiBold" Margin="0,20,0,6" />
+    <TextBlock Text="在终端内按住 Ctrl 滚动鼠标滚轮，调整当前终端的字号。按 Ctrl+0 恢复默认字号。"
+               Foreground="{StaticResource Muted}" TextWrapping="Wrap" />
+    <TextBlock Text="要更改新终端的默认字号，请打开 Windows Terminal 设置，在对应配置文件的「外观」中调整字体大小。"
+               Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,6,0,0" />
+    <DockPanel Margin="0,20,0,0">
+      <Button Style="{StaticResource DialogButton}" Content="恢复默认字号" Click="OnReset" />
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+        <Button Style="{StaticResource DialogButton}" Content="取消" IsCancel="True" Margin="0,0,8,0" />
+        <Button Style="{StaticResource DialogButton}" Content="应用" IsDefault="True" Click="OnApply" />
+      </StackPanel>
+    </DockPanel>
+  </StackPanel>
+</Window>

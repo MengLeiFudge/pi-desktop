@@ -672,6 +672,7 @@ public partial class MainWindow : Window
             if (!File.Exists(StatePath)) return;
             var saved = JsonSerializer.Deserialize<WindowStateData>(File.ReadAllText(StatePath));
             if (saved is null) return;
+            if (saved.FontSize is >= 12 and <= 20) FontSize = saved.FontSize;
             var screen = SystemParameters.WorkArea;
             if (saved.Width >= 600 && saved.Height >= 400)
             {
@@ -730,13 +731,16 @@ public partial class MainWindow : Window
                 Width = area.Width,
                 Height = area.Height,
                 Maximized = WindowState == WindowState.Maximized,
+                FontSize = FontSize,
                 Sidebar = sidebarWidth,
                 SidebarCollapsed = collapsed,
                 Collapsed = _collapsed.ToList(),
                 WorkOrder = _hasCustomWorkOrder ? _workOrder : new List<string>(),
             };
             Directory.CreateDirectory(Path.GetDirectoryName(StatePath)!);
-            File.WriteAllText(StatePath, JsonSerializer.Serialize(data));
+            var temp = $"{StatePath}.{Environment.ProcessId}.tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(data));
+            File.Move(temp, StatePath, overwrite: true);
         }
         catch (Exception error)
         {
@@ -751,6 +755,7 @@ public partial class MainWindow : Window
         public double Width { get; set; }
         public double Height { get; set; }
         public bool Maximized { get; set; }
+        public double FontSize { get; set; }
         public double Sidebar { get; set; }
         public bool SidebarCollapsed { get; set; }
         public List<string>? Collapsed { get; set; }
@@ -1852,6 +1857,14 @@ public partial class MainWindow : Window
         menu.PlacementTarget = button;
         menu.Placement = PlacementMode.Bottom;
         menu.IsOpen = true;
+    }
+
+    private void OnSettings(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SettingsDialog(FontSize) { Owner = this };
+        if (dialog.ShowDialog() != true || dialog.SelectedSize == FontSize) return;
+        FontSize = dialog.SelectedSize;
+        SaveWindow();
     }
 
     private async void OnRebuildClick(object sender, RoutedEventArgs e)
