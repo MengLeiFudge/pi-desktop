@@ -1,6 +1,8 @@
 const host = window.chrome.webview;
 const screenElement = document.querySelector('#screen');
 let generation = -1;
+let piGeneration = null;
+let wheelDelta = 0;
 let points = 12;
 let writing = false;
 let frames = [];
@@ -50,11 +52,27 @@ term.attachCustomKeyEventHandler(event => {
   event.preventDefault();
   return false;
 });
+const grid = screenElement.querySelector('.xterm-screen');
 window.addEventListener('wheel', event => {
-  if (!event.ctrlKey) return;
+  if (event.ctrlKey) {
+    event.preventDefault();
+    event.stopPropagation();
+    zoom(points - Math.sign(event.deltaY));
+    return;
+  }
+  // ConPTY 没有透传鼠标模式时，xterm 会把备用屏的滚轮转为方向键。Pi 全屏界面接收 SGR 滚轮事件。
+  if (generation !== piGeneration || term.buffer.active.type !== 'alternate' || term.modes.mouseTrackingMode !== 'none') return;
   event.preventDefault();
   event.stopPropagation();
-  zoom(points - Math.sign(event.deltaY));
+  if (!event.deltaY || stalled) return;
+  const rect = grid.getBoundingClientRect();
+  const col = Math.min(term.cols, Math.max(1, 1 + Math.floor((event.clientX - rect.left) * term.cols / rect.width)));
+  const row = Math.min(term.rows, Math.max(1, 1 + Math.floor((event.clientY - rect.top) * term.rows / rect.height)));
+  if (wheelDelta * event.deltaY < 0) wheelDelta = 0;
+  wheelDelta += event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? event.deltaY / 100 : Math.sign(event.deltaY);
+  const steps = Math.trunc(wheelDelta);
+  wheelDelta -= steps;
+  if (steps) term.input(`\x1b[<${steps < 0 ? 64 : 65};${col};${row}M`.repeat(Math.min(12, Math.abs(steps))));
 }, { capture: true, passive: false });
 let resizeTimer;
 new ResizeObserver(() => {
@@ -80,6 +98,14 @@ function render() {
   });
 }
 host.addEventListener('message', ({ data: msg }) => {
+  if (msg.op === 'selection') {
+    piGeneration = msg.piSession ? msg.generation : null;
+    wheelDelta = 0;
+    screenElement.classList.toggle('pi-session', msg.piSession);
+    term.options.overviewRuler = msg.piSession ? { width: 1 } : {};
+    fit.fit();
+    return;
+  }
   if (msg.op === 'focus') return term.focus();
   if (msg.op === 'font') return zoom(msg.points);
   if (msg.op === 'paste' && msg.generation === generation) return term.paste(msg.data);

@@ -269,8 +269,9 @@ internal sealed partial class TerminalHost
 
     private void Subscribe()
     {
-        _view.Generation++;
-        Send(new { op = "select", tag = !_hostMinimized && _active is { Handle: 0 } active ? active.Tag : (string?)null, generation = _view.Generation, cols = _view.Columns, rows = _view.Rows });
+        var selected = !_hostMinimized && _active is { Handle: 0 } ? _active : null;
+        _view.BeginSelection(selected?.Kind == TerminalKind.Session);
+        Send(new { op = "select", tag = selected?.Tag, generation = _view.Generation, cols = _view.Columns, rows = _view.Rows });
     }
 
     public bool ActivateKey(string key)

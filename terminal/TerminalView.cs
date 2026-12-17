@@ -17,7 +17,8 @@ internal class TerminalView : Grid
     private int _fontSize = 12;
     internal int Columns { get; private set; } = 120;
     internal int Rows { get; private set; } = 36;
-    internal int Generation { get; set; }
+    private bool _piSession;
+    internal int Generation { get; private set; }
     internal event Action<string>? Input;
     internal event Action? Resized;
     internal event Action? Resync;
@@ -89,6 +90,8 @@ internal class TerminalView : Grid
                 try
                 {
                     if (op == "copy") Clipboard.SetText(msg.GetProperty("data").GetString()!);
+                    else if (_piSession && (Clipboard.ContainsImage() || Clipboard.ContainsData("PNG")))
+                        Input?.Invoke("\x16"); // 让 Pi 通过 Ctrl+V 直接读取系统剪贴板里的图片。
                     else if (Clipboard.ContainsText()) Post(new { op, generation = Generation, data = Clipboard.GetText() });
                 }
                 catch (COMException error) { TerminalWindow.Log($"剪贴板正在使用中。{error.Message}"); }
@@ -105,6 +108,13 @@ internal class TerminalView : Grid
     {
         _fontSize = Math.Clamp(points, 7, 36);
         Post(new { op = "font", points = _fontSize });
+    }
+
+    internal void BeginSelection(bool piSession)
+    {
+        Generation++;
+        _piSession = piSession;
+        Post(new { op = "selection", generation = Generation, piSession });
     }
 
     internal void Display(string json)
