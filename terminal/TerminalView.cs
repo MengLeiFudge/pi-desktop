@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media.Imaging;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 
@@ -14,15 +15,16 @@ internal class TerminalView : Grid
     private bool _ready;
     private bool _disposed;
     private bool _focusRequested;
+    private bool _piSession;
     private int _fontSize = 12;
     internal int Columns { get; private set; } = 120;
     internal int Rows { get; private set; } = 36;
-    private bool _piSession;
     internal int Generation { get; private set; }
     internal event Action<string>? Input;
     internal event Action? Resized;
     internal event Action? Resync;
     internal event Action<string>? ViewError;
+    internal event Action<string>? ClipboardError;
     internal int TerminalPoints => _fontSize;
 
     public TerminalView()
@@ -36,7 +38,9 @@ internal class TerminalView : Grid
         Loaded -= InitializeBrowser;
         try
         {
-            var env = await CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(App.Storage, "webview"));
+            // 灰度抗锯齿避免深色背景上的粗体笔画出现彩色边缘。
+            var options = new CoreWebView2EnvironmentOptions("--disable-lcd-text");
+            var env = await CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(App.Storage, "webview"), options: options);
             if (_disposed) return;
             await _browser.EnsureCoreWebView2Async(env);
             if (_disposed) return;
@@ -58,7 +62,7 @@ internal class TerminalView : Grid
         catch (Exception error) { ViewError?.Invoke($"无法启动 WebView2 终端。{error.Message}"); }
     }
 
-    private void Receive(object? sender, CoreWebView2WebMessageReceivedEventArgs args)
+    private async void Receive(object? sender, CoreWebView2WebMessageReceivedEventArgs args)
     {
         if (_disposed || args.Source != "https://terminal.invalid/terminal.html") return;
         using var doc = JsonDocument.Parse(args.WebMessageAsJson);
@@ -90,14 +94,64 @@ internal class TerminalView : Grid
                 try
                 {
                     if (op == "copy") Clipboard.SetText(msg.GetProperty("data").GetString()!);
-                    else if (_piSession && (Clipboard.ContainsImage() || Clipboard.ContainsData("PNG")))
-                        Input?.Invoke("\x16"); // 让 Pi 通过 Ctrl+V 直接读取系统剪贴板里的图片。
-                    else if (Clipboard.ContainsText()) Post(new { op, generation = Generation, data = Clipboard.GetText() });
+                    else if (Clipboard.GetDataObject() is { } clipboard)
+                    {
+                        var generation = Generation;
+                        var data = await ReadPasteAsync(clipboard, _piSession);
+                        if (generation == Generation && !string.IsNullOrEmpty(data)) Post(new { op, generation, data });
+                    }
                 }
-                catch (COMException error) { TerminalWindow.Log($"剪贴板正在使用中。{error.Message}"); }
+                catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or InvalidOperationException)
+                {
+                    ClipboardError?.Invoke($"剪贴板操作失败。{error.Message}");
+                }
                 break;
         }
     }
+
+    private static string FormatPaths(IEnumerable<string> paths) =>
+        " " + string.Join(" ", paths.Select(path => $"\"{path}\"")) + " ";
+
+    private static async Task<string?> ReadPasteAsync(IDataObject clipboard, bool piSession)
+    {
+        if (piSession)
+        {
+            // 资源管理器复制的图片也可能带位图，优先使用原文件路径。
+            if (clipboard.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } paths)
+                return FormatPaths(paths);
+
+            if (clipboard.GetData("PNG") is MemoryStream png && png.Length > 0)
+            {
+                var bytes = png.ToArray();
+                return await SaveImageAsync(stream => stream.Write(bytes));
+            }
+            if (clipboard.GetData(DataFormats.Bitmap) is BitmapSource bitmap)
+            {
+                var image = (BitmapSource)bitmap.GetAsFrozen();
+                return await SaveImageAsync(stream =>
+                {
+                    var encoder = new PngBitmapEncoder();
+                    encoder.Frames.Add(BitmapFrame.Create(image));
+                    encoder.Save(stream);
+                });
+            }
+        }
+        return clipboard.GetData(DataFormats.UnicodeText) as string;
+    }
+
+    private static Task<string> SaveImageAsync(Action<Stream> write) => Task.Run(() =>
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"pi-clipboard-{Guid.NewGuid():D}.png");
+        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try { write(stream); }
+        catch
+        {
+            stream.Dispose();
+            File.Delete(path);
+            throw;
+        }
+        return FormatPaths([path]);
+    });
 
     private void Post(object message)
     {

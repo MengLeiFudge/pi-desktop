@@ -10,7 +10,7 @@ let backlog = 0;
 let stalled = false;
 const term = new Terminal({
   fontFamily: '"Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace',
-  fontSize: 16, lineHeight: 1, cursorStyle: 'bar', cursorWidth: 1, cursorBlink: true,
+  fontSize: 16, fontWeightBold: 600, lineHeight: 1, cursorStyle: 'bar', cursorWidth: 1, cursorBlink: true,
   cursorInactiveStyle: 'none', scrollback: 1000, allowProposedApi: true,
   theme: {
     background: '#0c0c0c', foreground: '#cccccc', cursor: '#ffffff', selectionBackground: '#ffffff50',
@@ -34,18 +34,20 @@ term.onData(data => {
 });
 function zoom(value) {
   points = Math.max(7, Math.min(36, value));
-  term.options.fontSize = Math.round(points * 4 / 3);
+  term.options.fontSize = Math.round(points * 4 / 3 * devicePixelRatio) / devicePixelRatio;
   fit.fit();
   host.postMessage({ op: 'font', points });
 }
 term.attachCustomKeyEventHandler(event => {
-  if (!event.ctrlKey || event.altKey || event.type !== 'keydown') return true;
+  if (event.type !== 'keydown') return true;
   const key = event.key.toLowerCase();
-  if (key === 'c' && term.hasSelection()) {
+  const piPaste = key === 'v' && generation === piGeneration && event.altKey && !event.ctrlKey;
+  if (!piPaste && (!event.ctrlKey || event.altKey)) return true;
+  if (key === 'v') {
+    host.postMessage({ op: 'paste', generation });
+  } else if (key === 'c' && term.hasSelection()) {
     host.postMessage({ op: 'copy', data: term.getSelection() });
     term.clearSelection();
-  } else if (key === 'v') {
-    host.postMessage({ op: 'paste', generation });
   } else if (['0', '=', '+', '-'].includes(key)) {
     zoom(key === '0' ? 12 : points + (key === '-' ? -1 : 1));
   } else return true;

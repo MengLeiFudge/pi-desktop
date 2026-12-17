@@ -29,6 +29,7 @@ internal sealed partial class TerminalHost
         _view.Input += data => { if (_active is { Handle: 0 } active) Send(new { op = "input", tag = active.Tag, data }); };
         _view.Resized += ResizeSelected;
         _view.Resync += Subscribe;
+        _view.ClipboardError += message => Alert?.Invoke(message);
         _view.ViewError += message => StartFailed?.Invoke(_active?.Key ?? "", message);
     }
 
