@@ -8,7 +8,8 @@
   <style>
     body { margin: 0; background: #0c0c0c; overflow: hidden; }
     #screen { position: absolute; inset: 0; }
-    #screen.pi-session .xterm-screen { margin-left: auto; }
+    #screen.pi-session { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); align-items: center; }
+    #screen.pi-session .xterm-screen { margin-inline: auto; }
     .xterm .composition-view { background: #0c0c0c; color: #ccc; }
   </style>
 </head>

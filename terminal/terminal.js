@@ -55,6 +55,31 @@ term.attachCustomKeyEventHandler(event => {
   return false;
 });
 const grid = screenElement.querySelector('.xterm-screen');
+// ConPTY 没有透传鼠标模式时，给全屏 Pi 补发 SGR 鼠标事件。
+function needsPiMouse() {
+  return generation === piGeneration && !stalled && term.buffer.active.type === 'alternate' && term.modes.mouseTrackingMode === 'none';
+}
+function mouseCell(event) {
+  const rect = grid.getBoundingClientRect();
+  const col = Math.min(term.cols, Math.max(1, 1 + Math.floor((event.clientX - rect.left) * term.cols / rect.width)));
+  const row = Math.min(term.rows, Math.max(1, 1 + Math.floor((event.clientY - rect.top) * term.rows / rect.height)));
+  return `${col};${row}`;
+}
+// 等单击完成再发送按下与松开，拖选文字时不会误触展开或跳转。
+let press;
+grid.addEventListener('mousedown', event => {
+  press = event.button === 0 && needsPiMouse() ? { generation, cell: mouseCell(event) } : null;
+}, true);
+grid.addEventListener('click', event => {
+  const start = press;
+  press = null;
+  if (event.button !== 0 || start?.generation !== generation || !needsPiMouse() || term.hasSelection()) return;
+  const cell = mouseCell(event);
+  if (start.cell !== cell) return;
+  const button = (event.shiftKey ? 4 : 0) | (event.altKey ? 8 : 0) | (event.ctrlKey ? 16 : 0);
+  const report = `\x1b[<${button};${cell}`;
+  term.input(`${report}M${report}m`);
+}, true);
 window.addEventListener('wheel', event => {
   if (event.ctrlKey) {
     event.preventDefault();
@@ -62,19 +87,15 @@ window.addEventListener('wheel', event => {
     zoom(points - Math.sign(event.deltaY));
     return;
   }
-  // ConPTY 没有透传鼠标模式时，xterm 会把备用屏的滚轮转为方向键。Pi 全屏界面接收 SGR 滚轮事件。
-  if (generation !== piGeneration || term.buffer.active.type !== 'alternate' || term.modes.mouseTrackingMode !== 'none') return;
+  if (!needsPiMouse()) return;
   event.preventDefault();
   event.stopPropagation();
-  if (!event.deltaY || stalled) return;
-  const rect = grid.getBoundingClientRect();
-  const col = Math.min(term.cols, Math.max(1, 1 + Math.floor((event.clientX - rect.left) * term.cols / rect.width)));
-  const row = Math.min(term.rows, Math.max(1, 1 + Math.floor((event.clientY - rect.top) * term.rows / rect.height)));
+  if (!event.deltaY) return;
   if (wheelDelta * event.deltaY < 0) wheelDelta = 0;
   wheelDelta += event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? event.deltaY / 100 : Math.sign(event.deltaY);
   const steps = Math.trunc(wheelDelta);
   wheelDelta -= steps;
-  if (steps) term.input(`\x1b[<${steps < 0 ? 64 : 65};${col};${row}M`.repeat(Math.min(12, Math.abs(steps))));
+  if (steps) term.input(`\x1b[<${steps < 0 ? 64 : 65};${mouseCell(event)}M`.repeat(Math.min(12, Math.abs(steps))));
 }, { capture: true, passive: false });
 let resizeTimer;
 new ResizeObserver(() => {
