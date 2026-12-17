@@ -379,15 +379,12 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-#if CONPTY_PREVIEW
-        Title = "PiDesk · ConPTY 预览版";
-#else
+        Terminal.AttachView(ConsoleView);
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         if (directory.Name.Equals("out", StringComparison.OrdinalIgnoreCase) && directory.Parent is { } source
             && File.Exists(Path.Combine(source.FullName, "PiDesk.csproj"))
             && File.Exists(Path.Combine(source.FullName, "scripts", "rebuild.ps1")))
             RebuildMenuItem.Visibility = ExportExeMenuItem.Visibility = Visibility.Visible;
-#endif
         SourceInitialized += OnWindowSourceInitialized;
         DpiChanged += (_, e) => UpdateWindowInsets(e.NewDpi);
         RestoreWindow();
@@ -676,9 +673,7 @@ public partial class MainWindow : Window
             var saved = JsonSerializer.Deserialize<WindowStateData>(File.ReadAllText(StatePath));
             if (saved is null) return;
             if (saved.FontSize is >= 12 and <= 20) FontSize = saved.FontSize;
-#if CONPTY_PREVIEW
-            if (saved.TerminalPoints is >= 7 and <= 36) Terminal.SetTerminalFontSize(saved.TerminalPoints);
-#endif
+            if (saved.TerminalPoints is >= 7 and <= 36) ConsoleView.SetTerminalFontSize(saved.TerminalPoints);
             var screen = SystemParameters.WorkArea;
             if (saved.Width >= 600 && saved.Height >= 400)
             {
@@ -738,9 +733,7 @@ public partial class MainWindow : Window
                 Height = area.Height,
                 Maximized = WindowState == WindowState.Maximized,
                 FontSize = FontSize,
-#if CONPTY_PREVIEW
-                TerminalPoints = Terminal.TerminalPoints,
-#endif
+                TerminalPoints = ConsoleView.TerminalPoints,
                 Sidebar = sidebarWidth,
                 SidebarCollapsed = collapsed,
                 Collapsed = _collapsed.ToList(),
@@ -765,9 +758,7 @@ public partial class MainWindow : Window
         public double Height { get; set; }
         public bool Maximized { get; set; }
         public double FontSize { get; set; }
-#if CONPTY_PREVIEW
         public int TerminalPoints { get; set; }
-#endif
         public double Sidebar { get; set; }
         public bool SidebarCollapsed { get; set; }
         public List<string>? Collapsed { get; set; }
@@ -776,13 +767,9 @@ public partial class MainWindow : Window
 
     private async Task OpenFromCommandLineAsync()
     {
-#if CONPTY_PREVIEW
         var restored = await Terminal.ConnectAndRestoreAsync();
         if (_closed) return;
         RestoreDetachedTerminals(restored);
-#else
-        RestoreDetachedTerminals(Terminal.ReattachDetached());
-#endif
         var arguments = Environment.GetCommandLineArgs();
         for (var index = 1; index < arguments.Length - 1; index += 1)
         {
@@ -1879,13 +1866,9 @@ public partial class MainWindow : Window
     private void OnSettings(object sender, RoutedEventArgs e)
     {
         var dialog = new SettingsDialog(FontSize) { Owner = this };
-#if CONPTY_PREVIEW
-        dialog.TerminalPoints = Terminal.TerminalPoints;
-#endif
+        dialog.TerminalPoints = ConsoleView.TerminalPoints;
         if (dialog.ShowDialog() != true) return;
-#if CONPTY_PREVIEW
-        Terminal.SetTerminalFontSize(dialog.TerminalPoints);
-#endif
+        ConsoleView.SetTerminalFontSize(dialog.TerminalPoints);
         FontSize = dialog.SelectedSize;
         SaveWindow();
     }
@@ -2996,7 +2979,7 @@ public partial class MainWindow : Window
         _refresh.Stop();
         _clock.Stop();
         Sessions.FlushAll();
-        if (Terminal.CloseAllOnExit) Terminal.Shutdown(clearDetached: true);
+        if (Terminal.CloseAllOnExit) Terminal.Shutdown();
         else Terminal.DetachAll(_activeKey);
         base.OnClosed(e);
     }

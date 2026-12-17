@@ -2,7 +2,7 @@
 
 ## Product Positioning
 
-PiDesk is a **Windows multi-workspace, multi-session Pi desktop workbench**: it embeds native Windows Terminal (WT) Pi sessions into one unified UI for direct observation and switching, while exposing an MCP / CLI control plane (`bridge/`) so orchestrators such as Antigravity can run and coordinate multiple Pi sessions concurrently in the background.
+PiDesk is a **Windows multi-workspace, multi-session Pi desktop workbench**: it hosts Pi sessions in an independent ConPTY service and renders the selected terminal in WebView2, while exposing an MCP / CLI control plane (`bridge/`) so orchestrators such as Antigravity can run and coordinate multiple Pi sessions concurrently in the background.
 
 ## Core Design Invariants (Do Not Violate)
 
@@ -17,7 +17,9 @@ PiDesk is a **Windows multi-workspace, multi-session Pi desktop workbench**: it 
    - Never move, truncate, or auto-rewrite `~/.pi/agent/sessions/**/*.jsonl`; native `pi /resume` must always see the user's real sessions intact.
    - Permanent deletion must verify no live terminal holds the session and delete through a single handle that prevents concurrent modification/rename between validation and delete.
 
-3. **Native WT Embedding, Chinese IME Focus, and Flicker-Free Switching**
+3. **ConPTY, legacy WT restoration, and Chinese IME focus**
+   - Launch new terminals through the broker. Subscribe only to the selected terminal, unsubscribe on minimize, and preserve sessions on normal panel close.
+   - Restore existing Windows Terminal (WT) sessions in place. The following WT rules apply to these inherited windows.
    - Embedded WT hierarchy is `CASCADIA_HOSTING_WINDOW_CLASS` -> `Windows.UI.Composition.DesktopWindowContentBridge` -> `Windows.UI.Input.InputSite.WindowClass`.
    - Wait for `InputSite` on cold start and focus `InputSite` directly (checking foreground GUI thread focus first; avoid injecting `WM_ACTIVATE` or focusing the outer WT frame; suspend pending focus recovery immediately on `Deactivated`).
    - Keep embedded WT child windows visible inside per-window `SS_BLACKRECT` containers; switch tabs by resizing, showing/raising the new container, then hiding the previous container without hiding `TerminalHost`.
@@ -37,6 +39,6 @@ PiDesk is a **Windows multi-workspace, multi-session Pi desktop workbench**: it 
 
 Before considering changes ready:
 - `dotnet build PiDesk.csproj -c Release --nologo` (must pass with `0 warnings, 0 errors`)
-- `node --check` on `bridge/pidesk-core.mjs`, `bridge/pidesk-ctl.mjs`, `bridge/pidesk-mcp.mjs`, `bridge/pidesk-terminal-status.ts`, and `scripts/pidesk-update-terminal.mjs`
+- `node --check` on `bridge/pidesk-core.mjs`, `bridge/pidesk-ctl.mjs`, `bridge/pidesk-mcp.mjs`, `bridge/pidesk-terminal-status.ts`, `scripts/pidesk-update-terminal.mjs`, `terminal/broker.mjs`, `terminal/terminal-worker.mjs`, and `terminal/terminal.js`
 - `git diff --check`
 - Verify no personal local paths or secrets appear in tracked files

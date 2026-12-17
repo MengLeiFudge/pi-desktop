@@ -10,17 +10,10 @@ namespace PiDesk;
 
 public partial class App : Application
 {
-#if CONPTY_PREVIEW
     internal static readonly string Storage = Environment.GetEnvironmentVariable("PI_DESK_PREVIEW_HOME")
-        ?? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PiDeskPreview");
-    internal static readonly string Runtime = Environment.GetEnvironmentVariable("PI_DESK_PREVIEW_HOME")
         ?? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PiDesk");
-    private const string InstanceName = "PiDesk.Preview";
-#else
-    internal static readonly string Storage = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PiDesk");
     internal static readonly string Runtime = Storage;
-    private const string InstanceName = "PiDesk";
-#endif
+    private static readonly string InstanceName = typeof(App).Assembly.GetName().Name!;
     private Mutex? _hostMutex;
     private bool _ownsHostMutex;
 

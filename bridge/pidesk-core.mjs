@@ -21,10 +21,9 @@ import { fileURLToPath } from "node:url";
 const localAppData = process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local");
 const userHome = process.env.USERPROFILE || homedir();
 
-const preview = existsSync(join(dirname(fileURLToPath(import.meta.url)), "preview", "broker.mjs"));
-const previewHome = preview && process.env.PI_DESK_PREVIEW_HOME;
-export const piDeskDir = previewHome || join(localAppData, preview ? "PiDeskPreview" : "PiDesk");
-const runtimeDir = previewHome || join(localAppData, "PiDesk");
+const previewHome = process.env.PI_DESK_PREVIEW_HOME;
+export const piDeskDir = previewHome || join(localAppData, "PiDesk");
+const runtimeDir = piDeskDir;
 export const statePath = join(piDeskDir, "state.json");
 export const termsDir = join(runtimeDir, "terms");
 export const hostCmdDir = join(piDeskDir, "host-cmd");
@@ -862,7 +861,7 @@ export function resolveSession(target, { includeClosed = false } = {}) {
 export async function sendHostCommand(payload, timeoutMs = 10000) {
   const host = getHostStatus();
   if (!host.alive) {
-    throw new Error(`PiDesk host is not running. Launch ${join(selfDir, preview ? "PiDesk.Preview.exe" : "PiDesk.exe")} first.`);
+    throw new Error(`PiDesk host is not running. Launch ${join(selfDir, "PiDesk.exe")} first.`);
   }
 
   const msgId = `${Date.now()}-${randomUUID().slice(0, 8)}`;

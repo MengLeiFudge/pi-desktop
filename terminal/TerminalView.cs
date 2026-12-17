@@ -1,4 +1,3 @@
-#if CONPTY_PREVIEW
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -16,16 +15,16 @@ internal class TerminalView : Grid
     private bool _disposed;
     private bool _focusRequested;
     private int _fontSize = 12;
-    protected int Columns { get; private set; } = 120;
-    protected int Rows { get; private set; } = 36;
-    protected int Generation { get; set; }
-    protected event Action<string>? Input;
-    protected event Action? Resized;
-    protected event Action? Resync;
-    protected event Action<string>? ViewError;
+    internal int Columns { get; private set; } = 120;
+    internal int Rows { get; private set; } = 36;
+    internal int Generation { get; set; }
+    internal event Action<string>? Input;
+    internal event Action? Resized;
+    internal event Action? Resync;
+    internal event Action<string>? ViewError;
     internal int TerminalPoints => _fontSize;
 
-    protected TerminalView()
+    public TerminalView()
     {
         Children.Add(_browser);
         Loaded += InitializeBrowser;
@@ -52,7 +51,7 @@ internal class TerminalView : Grid
             core.NavigationCompleted += (_, args) => { if (!args.IsSuccess) ViewError?.Invoke($"终端页面加载失败（{args.WebErrorStatus}）。"); };
             core.NewWindowRequested += (_, args) => args.Handled = true;
             core.WebMessageReceived += Receive;
-            core.ProcessFailed += (_, args) => ViewError?.Invoke($"终端视图异常（{args.ProcessFailedKind}）。请重新打开预览面板。");
+            core.ProcessFailed += (_, args) => ViewError?.Invoke($"终端视图异常（{args.ProcessFailedKind}）。请重新打开 PiDesk。");
             core.Navigate(page);
         }
         catch (Exception error) { ViewError?.Invoke($"无法启动 WebView2 终端。{error.Message}"); }
@@ -108,14 +107,14 @@ internal class TerminalView : Grid
         Post(new { op = "font", points = _fontSize });
     }
 
-    protected void Display(string json)
+    internal void Display(string json)
     {
         if (_ready && !_disposed) _browser.CoreWebView2.PostWebMessageAsJson(json);
     }
 
-    protected void ClearDisplay() => Post(new { op = "output", generation = -1, reset = true, data = "" });
+    internal void ClearDisplay() => Post(new { op = "output", generation = -1, reset = true, data = "" });
 
-    protected void FocusInput()
+    internal void FocusInput()
     {
         _focusRequested = true;
         if (!_ready || _disposed || !IsVisible || Window.GetWindow(this)?.IsActive != true) return;
@@ -124,13 +123,12 @@ internal class TerminalView : Grid
         _focusRequested = false;
     }
 
-    protected void CancelFocus() => _focusRequested = false;
+    internal void CancelFocus() => _focusRequested = false;
 
-    protected void DisposeView()
+    internal void DisposeView()
     {
         if (_disposed) return;
         _disposed = true;
         _browser.Dispose();
     }
 }
-#endif

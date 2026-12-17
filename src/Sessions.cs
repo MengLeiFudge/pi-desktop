@@ -69,9 +69,7 @@ public static class Sessions
     private static bool _mcpCreatedLoadUnreliable;
 
     public static string AgentDir =>
-#if CONPTY_PREVIEW
         Environment.GetEnvironmentVariable("PI_DESK_PREVIEW_HOME") is { } home ? Path.Combine(home, "agent") :
-#endif
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".pi", "agent");
 
     public static string Root => Path.Combine(AgentDir, "sessions");
@@ -99,9 +97,7 @@ public static class Sessions
 
     private static List<WorkspaceItem> LoadCore()
     {
-#if !CONPTY_PREVIEW
-        MigrateLegacyTrashOnce();
-#endif
+        if (Environment.GetEnvironmentVariable("PI_DESK_PREVIEW_HOME") is null) MigrateLegacyTrashOnce();
         var byDir = new Dictionary<string, WorkspaceItem>(StringComparer.OrdinalIgnoreCase);
 
         // 根目录枚举失败时抛出，让调用方保留上次完整快照而非误清空侧栏。

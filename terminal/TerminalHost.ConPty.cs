@@ -1,4 +1,3 @@
-#if CONPTY_PREVIEW
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -19,18 +18,45 @@ internal sealed partial class TerminalHost
     private readonly Channel<string> _commands = Channel.CreateBounded<string>(2048);
     private NamedPipeClientStream? _pipe;
     private bool _disposed;
-    private bool _resizing;
+    private TerminalView _view = null!;
     private bool _online;
     private Task? _sending;
     private static string ActivePath => Path.Combine(App.Storage, "active-tag");
 
-    public TerminalHost()
+    internal void AttachView(TerminalView view)
     {
-        Visibility = Visibility.Hidden;
-        Input += data => { if (_active is { } active) Send(new { op = "input", tag = active.Tag, data }); };
-        Resized += ResizeSelected;
-        Resync += Subscribe;
-        ViewError += message => StartFailed?.Invoke(_active?.Key ?? "", message);
+        _view = view;
+        _view.Input += data => { if (_active is { Handle: 0 } active) Send(new { op = "input", tag = active.Tag, data }); };
+        _view.Resized += ResizeSelected;
+        _view.Resync += Subscribe;
+        _view.ViewError += message => StartFailed?.Invoke(_active?.Key ?? "", message);
+    }
+
+    // 后台进程会跨面板更新存活，原生模块不能占用待替换的发布目录。
+    private static string PrepareBroker()
+    {
+        var source = Path.Combine(AppContext.BaseDirectory, "terminal");
+        var files = Directory.GetFiles(source, "*", SearchOption.AllDirectories);
+        Array.Sort(files, StringComparer.Ordinal);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var file in files)
+        {
+            hash.AppendData(Encoding.UTF8.GetBytes(Path.GetRelativePath(source, file)));
+            hash.AppendData(SHA256.HashData(File.ReadAllBytes(file)));
+        }
+        var target = Path.Combine(App.Storage, "broker", Convert.ToHexString(hash.GetHashAndReset()));
+        if (!Directory.Exists(target))
+        {
+            var stage = target + "." + Guid.NewGuid().ToString("N");
+            foreach (var file in files)
+            {
+                var copy = Path.Combine(stage, Path.GetRelativePath(source, file));
+                Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+                File.Copy(file, copy);
+            }
+            Directory.Move(stage, target);
+        }
+        return Path.Combine(target, "broker.mjs");
     }
 
     private static async Task<(NamedPipeClientStream, StreamReader, JsonElement)> ConnectAsync()
@@ -52,7 +78,7 @@ internal sealed partial class TerminalHost
             try { await pipe.ConnectAsync(150); }
             catch (TimeoutException)
             {
-                var script = Path.Combine(AppContext.BaseDirectory, "preview", "broker.mjs");
+                var script = PrepareBroker();
                 if (!File.Exists(script)) throw new IOException($"未找到终端服务 {script}");
                 var start = new ProcessStartInfo(Shell.ResolveNode() ?? "node.exe")
                 {
@@ -73,6 +99,7 @@ internal sealed partial class TerminalHost
 
     public async Task<(int Count, string? ActiveKey)> ConnectAndRestoreAsync()
     {
+        var legacy = ReattachDetached();
         try
         {
             var (pipe, reader, items) = await Task.Run(ConnectAsync);
@@ -104,15 +131,15 @@ internal sealed partial class TerminalHost
             _sending = Task.Run(() => WriteCommands(pipe));
             _ = Task.Run(() => ReadEvents(reader));
             SyncWindows();
-            return (_windows.Count, selected ?? _windows.Keys.FirstOrDefault());
+            return (_windows.Count, selected ?? legacy.ActiveKey ?? _windows.Keys.FirstOrDefault());
         }
         catch (Exception ex)
         {
             _pipe?.Dispose();
             _online = false;
             if (_disposed) return (0, null);
-            StartFailed?.Invoke("", $"无法连接后台终端。请确认已安装 Node.js，并重新打开预览版。\n{ex.Message}");
-            return (0, null);
+            StartFailed?.Invoke("", $"无法连接后台终端。请确认已安装 Node.js，并重新打开 PiDesk。\n{ex.Message}");
+            return legacy;
         }
     }
 
@@ -148,7 +175,7 @@ internal sealed partial class TerminalHost
             if (!Dispatcher.HasShutdownStarted) _ = Dispatcher.BeginInvoke(() =>
             {
                 _online = false;
-                if (!_disposed) StartFailed?.Invoke(_active?.Key ?? "", "终端服务连接已断开。请重新打开预览版以接回终端。");
+                if (!_disposed) StartFailed?.Invoke(_active?.Key ?? "", "终端服务连接已断开。请重新打开 PiDesk 以接回终端。");
             });
         }
     }
@@ -160,7 +187,7 @@ internal sealed partial class TerminalHost
         var op = msg.GetProperty("op").GetString();
         if (op == "output")
         {
-            if (!_hostMinimized && _active?.Tag == tag && msg.GetProperty("generation").GetInt32() == Generation) Display(line);
+            if (!_hostMinimized && _active?.Tag == tag && msg.GetProperty("generation").GetInt32() == _view.Generation) _view.Display(line);
             return;
         }
         var window = _windows.Values.Concat(_closing).FirstOrDefault(w => w.Tag == tag);
@@ -168,12 +195,19 @@ internal sealed partial class TerminalHost
         if (op == "opened") window.Ready = true;
         if (op == "close_failed")
         {
-            if (_closing.Remove(window)) _windows.TryAdd(window.Key, window);
+            if (_closing.Remove(window))
+            {
+                var pending = _windows.Values.FirstOrDefault(w => w.WaitForCloseTag == tag);
+                var selected = pending != null && pending == _active;
+                if (pending != null) CloseKey(pending.Key);
+                _windows.TryAdd(window.Key, window);
+                if (selected) ActivateKey(window.Key);
+            }
             Alert?.Invoke($"关闭终端失败。{msg.GetProperty("message").GetString()}");
         }
         if (op is "exit" or "error")
         {
-            window.Exited = true;
+            window.BrokerExited = true;
             var selected = _active == window;
             if (!_closing.Remove(window)) CloseKey(window.Key);
             foreach (var waiting in _windows.Values.Where(w => w.WaitForCloseTag == tag).ToList()) Launch(waiting);
@@ -219,13 +253,13 @@ internal sealed partial class TerminalHost
             window.WaitForCloseTag = null;
             if (!Send(new { op = "open", tag = window.Tag, key = window.Key, cwd = window.Cwd, kind = window.Kind.ToString(),
                 sessionFile = window.SessionFile, startedAt = window.StartedAt, createdByMcp = window.CreatedByMcp,
-                exe = command[0], args = command.Skip(1), env, cols = Columns, rows = Rows }))
-                throw new IOException("终端服务不可用，请重新打开预览版。");
+                exe = command[0], args = command.Skip(1), env, cols = _view.Columns, rows = _view.Rows }))
+                throw new IOException("终端服务不可用，请重新打开 PiDesk。");
             return true;
         }
         catch (Exception ex) when (ex is IOException or Win32Exception or InvalidOperationException)
         {
-            window.Exited = true;
+            window.BrokerExited = true;
             CloseKey(window.Key);
             if (window.PreserveBackground) BackgroundStartFailed?.Invoke(ex.Message);
             else StartFailed?.Invoke(window.Key, ex.Message);
@@ -235,44 +269,52 @@ internal sealed partial class TerminalHost
 
     private void Subscribe()
     {
-        Generation++;
-        Send(new { op = "select", tag = _hostMinimized ? null : _active?.Tag, generation = Generation, cols = Columns, rows = Rows });
+        _view.Generation++;
+        Send(new { op = "select", tag = !_hostMinimized && _active is { Handle: 0 } active ? active.Tag : (string?)null, generation = _view.Generation, cols = _view.Columns, rows = _view.Rows });
     }
 
     public bool ActivateKey(string key)
     {
-        if (!_windows.TryGetValue(key, out var window) || window.Exited || !_online) return false;
-        if (_active != window)
+        if (!_windows.TryGetValue(key, out var window) || window.Exited) return false;
+        if (_active == window)
         {
-            _active = window;
-            Visibility = Visibility.Visible;
-            ClearDisplay();
-            Subscribe();
-            PublishState();
+            if (window.Handle != IntPtr.Zero) ShowActive();
+            else FocusActive();
+            return true;
         }
-        Dispatcher.InvokeAsync(() => FocusActive(), DispatcherPriority.Input);
+        var previous = _active;
+        SuspendFocusRecovery();
+        _active = window;
+        if (window.Handle == IntPtr.Zero)
+        {
+            Visibility = Visibility.Hidden;
+            _view.ClearDisplay();
+            _view.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            _view.Visibility = Visibility.Hidden;
+            window.NeedsInitialFocus = true;
+            ShowActive(renewFocus: true);
+        }
+        if (previous != null) HideContainer(previous);
+        Subscribe();
+        PublishState();
+        if (window.Handle == IntPtr.Zero) Dispatcher.InvokeAsync(() => FocusActive(), DispatcherPriority.Input);
         return true;
     }
 
-    public void FocusActive(bool renewFocus = false)
+    private void FocusConsole()
     {
-        if (_active is null || _hostMinimized || Keyboard.FocusedElement is TextBoxBase or System.Windows.Controls.MenuItem
+        if (_hostMinimized || Keyboard.FocusedElement is TextBoxBase or System.Windows.Controls.MenuItem
             || Mouse.Captured is not null) return;
-        FocusInput();
-    }
-
-    public void SuspendFocusRecovery() => CancelFocus();
-
-    public void SetInteractiveResize(bool active)
-    {
-        _resizing = active;
-        if (!active) ResizeSelected();
+        _view.FocusInput();
     }
 
     private void ResizeSelected()
     {
-        if (_active is { } window && !_resizing && !_hostMinimized)
-            Send(new { op = "resize", tag = window.Tag, cols = Columns, rows = Rows });
+        if (_active is { Handle: 0 } window && !_interactiveResize && !_hostMinimized)
+            Send(new { op = "resize", tag = window.Tag, cols = _view.Columns, rows = _view.Rows });
     }
 
     public void SetHostMinimized(bool minimized)
@@ -286,42 +328,56 @@ internal sealed partial class TerminalHost
     public void CloseKey(string key)
     {
         if (!_windows.TryGetValue(key, out var window)) return;
-        if (!window.Exited && window.WaitForCloseTag is null)
+        if (window.WaitForCloseTag is null)
         {
-            if (!Send(new { op = "close", tag = window.Tag })) return;
-            _closing.Add(window);
+            if (window.Handle != IntPtr.Zero)
+            {
+                if (!TryCloseWindow(window))
+                {
+                    _closing.Add(window);
+                    _legacyCloseTimer.Start();
+                }
+            }
+            else if (!window.Exited)
+            {
+                if (!Send(new { op = "close", tag = window.Tag })) return;
+                _closing.Add(window);
+            }
         }
         _windows.Remove(key);
         if (_active == window)
         {
-            _active = null;
+            HideActive();
             Subscribe();
-            ClearDisplay();
-            Visibility = Visibility.Hidden;
+            _view.ClearDisplay();
+            _view.Visibility = Visibility.Hidden;
         }
         PublishState();
     }
 
-    private static bool TryCloseWindow(TerminalWindow window) => window.Exited;
-
     public (bool Success, string? Error, RebuildSession[] Fallback) DetachAll(string? activeKey)
     {
-        if (!_disposed && _online)
+        if (_disposed) return (true, null, []);
+        var tag = _active?.Tag;
+        var result = DetachLegacy(activeKey);
+        if (!result.Success) return result;
+        if (_online)
         {
             try
             {
                 var tmp = ActivePath + ".tmp";
-                File.WriteAllText(tmp, _active?.Tag ?? "");
+                File.WriteAllText(tmp, tag ?? "");
                 File.Move(tmp, ActivePath, true);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { TerminalWindow.Log($"未保存选中终端。{error.Message}"); }
         }
         Disconnect();
-        return (true, null, []);
+        return result;
     }
 
-    public void Shutdown(bool clearDetached = false)
+    public void Shutdown()
     {
+        if (_disposed) return;
         foreach (var key in _windows.Keys.ToList()) CloseKey(key);
         Disconnect();
     }
@@ -330,11 +386,11 @@ internal sealed partial class TerminalHost
     {
         if (_disposed) return;
         _disposed = true;
+        _legacyCloseTimer.Stop();
         _commands.Writer.TryComplete();
         _sending?.Wait(1000);
         _pipe?.Dispose();
-        DisposeView();
+        _view.DisposeView();
         PublishState(alive: false);
     }
 }
-#endif

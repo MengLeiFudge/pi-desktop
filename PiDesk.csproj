@@ -13,19 +13,19 @@
     <ApplicationIcon>resources\app.ico</ApplicationIcon>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(ConPtyPreview)' == 'true'">
-    <DefineConstants>$(DefineConstants);CONPTY_PREVIEW</DefineConstants>
-    <AssemblyName>PiDesk.Preview</AssemblyName>
-    <OutputPath>bin\Preview\</OutputPath>
-    <IntermediateOutputPath>obj\Preview\</IntermediateOutputPath>
-  </PropertyGroup>
-
-  <ItemGroup Condition="'$(ConPtyPreview)' == 'true'">
+  <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
-    <Content Include="preview\*.mjs" Link="preview\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="preview\terminal.html;preview\terminal.js;preview\node_modules\@xterm\xterm\lib\xterm.js;preview\node_modules\@xterm\xterm\css\xterm.css;preview\node_modules\@xterm\addon-fit\lib\addon-fit.js" Link="web\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="preview\node_modules\**\*" Exclude="preview\node_modules\**\*.pdb;preview\node_modules\**\*.map;preview\node_modules\node-pty\src\**;preview\node_modules\node-pty\deps\**;preview\node_modules\node-pty\third_party\**;preview\node_modules\node-pty\prebuilds\win32-arm64\**;preview\node_modules\node-pty\prebuilds\darwin*\**" Link="%(Identity)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="terminal\*.mjs" Link="terminal\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <Target Name="PrepareTerminal" BeforeTargets="AssignTargetPaths">
+    <Exec Command="npm ci --prefix terminal --ignore-scripts --no-audit --no-fund" Condition="!Exists('terminal\node_modules\node-pty\prebuilds\win32-x64\conpty.node') Or !Exists('terminal\node_modules\@xterm\xterm\lib\xterm.js')" />
+    <ItemGroup>
+      <_TerminalWeb Include="terminal\terminal.html;terminal\terminal.js;terminal\node_modules\@xterm\xterm\lib\xterm.js;terminal\node_modules\@xterm\xterm\css\xterm.css;terminal\node_modules\@xterm\addon-fit\lib\addon-fit.js" />
+      <Content Include="@(_TerminalWeb)" Link="web\%(_TerminalWeb.Filename)%(_TerminalWeb.Extension)" CopyToOutputDirectory="PreserveNewest" />
+      <Content Include="terminal\node_modules\**\*" Exclude="terminal\node_modules\**\*.pdb;terminal\node_modules\**\*.map;terminal\node_modules\node-pty\src\**;terminal\node_modules\node-pty\deps\**;terminal\node_modules\node-pty\third_party\**;terminal\node_modules\node-pty\prebuilds\win32-arm64\**;terminal\node_modules\node-pty\prebuilds\darwin*\**" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <Page Remove="src\App.xaml" />

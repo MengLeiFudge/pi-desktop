@@ -22,20 +22,14 @@
     <DockPanel Margin="0,20,0,6">
       <TextBlock Text="终端字号" FontWeight="SemiBold" />
       <TextBlock x:Name="TerminalSizeLabel" Text="{Binding Value, ElementName=TerminalSizeSlider, StringFormat={}{0} pt}"
-                 HorizontalAlignment="Right" Foreground="{StaticResource Accent}" Visibility="Collapsed" />
+                 HorizontalAlignment="Right" Foreground="{StaticResource Accent}" />
     </DockPanel>
-    <StackPanel x:Name="PreviewFontControls" Visibility="Collapsed">
+    <StackPanel>
       <Slider x:Name="TerminalSizeSlider" Minimum="7" Maximum="36" Value="12" TickFrequency="1"
               IsSnapToTickEnabled="True" SmallChange="1" LargeChange="1" Margin="0,6,0,10"
               AutomationProperties.Name="终端字号（磅）" />
-      <TextBlock Text="所有终端共用这个字号。也可以在终端内按住 Ctrl 滚动鼠标滚轮调整，按 Ctrl+0 恢复 12 磅。"
+      <TextBlock Text="新终端共用这个字号，旧版接回的 WT 保留原设置。也可以在终端内按住 Ctrl 滚动鼠标滚轮调整，按 Ctrl+0 恢复 12 磅。"
                  Foreground="{StaticResource Muted}" TextWrapping="Wrap" />
-    </StackPanel>
-    <StackPanel x:Name="WtInstructions">
-      <TextBlock Text="在终端内按住 Ctrl 滚动鼠标滚轮，调整当前终端的字号。按 Ctrl+0 恢复默认字号。"
-                 Foreground="{StaticResource Muted}" TextWrapping="Wrap" />
-      <TextBlock Text="要更改新终端的默认字号，请打开 Windows Terminal 设置，在对应配置文件的「外观」中调整字体大小。"
-                 Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,6,0,0" />
     </StackPanel>
     <DockPanel Margin="0,20,0,0">
       <Button Style="{StaticResource DialogButton}" Content="恢复默认字号" Click="OnReset" />

@@ -12,18 +12,11 @@ public partial class SettingsDialog : Window
 
     public double SelectedSize => SizeSlider.Value;
 
-#if CONPTY_PREVIEW
     internal int TerminalPoints
     {
         get => (int)TerminalSizeSlider.Value;
-        set
-        {
-            TerminalSizeSlider.Value = value;
-            TerminalSizeLabel.Visibility = PreviewFontControls.Visibility = Visibility.Visible;
-            WtInstructions.Visibility = Visibility.Collapsed;
-        }
+        set => TerminalSizeSlider.Value = value;
     }
-#endif
 
     private void OnReset(object sender, RoutedEventArgs e)
     {

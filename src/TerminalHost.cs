@@ -333,7 +333,6 @@ internal static class Shell
 internal sealed class TerminalWindow
 {
     private const string WindowClass = "CASCADIA_HOSTING_WINDOW_CLASS";
-    private Process? _launcher;
 
     public TerminalWindow(string key, string cwd, TerminalKind kind, string? sessionFile = null)
         : this(key, cwd, kind, sessionFile, Guid.NewGuid().ToString("N"), DateTime.Now)
@@ -357,7 +356,7 @@ internal sealed class TerminalWindow
         return new TerminalWindow(key, cwd, kind, sessionFile, tag, startedAt)
         {
             Handle = hwnd,
-            LaunchedAt = startedAt,
+            Ready = true,
             CreatedByMcp = createdByMcp,
         };
     }
@@ -372,52 +371,17 @@ internal sealed class TerminalWindow
     public string Title => $"PiDesk:{Tag}";
     public IntPtr Handle { get; set; }
     public IntPtr Container { get; set; }
-    public DateTime? LaunchedAt { get; private set; }
     public string? WaitForCloseTag { get; set; }
     public bool NeedsInitialFocus { get; set; }
     public bool PreserveBackground { get; set; }
-    public IntPtr PreviousForeground { get; set; }
     public bool CloseSent { get; set; }
     public DateTime? CloseSentAt { get; set; }
     public bool CloseTimedOut { get; set; }
-#if CONPTY_PREVIEW
     public bool Ready { get; set; }
-    public bool Exited { get; set; }
-#else
-    public bool Ready => Handle != IntPtr.Zero;
-    public bool Exited => Handle != IntPtr.Zero && (!Native.IsWindow(Handle)
-        || (Container != IntPtr.Zero ? Native.GetParent(Handle) != Container : ReadWindowTitle(Handle) != Title));
-#endif
-    public int? LaunchExitCode => _launcher is { HasExited: true } proc ? proc.ExitCode : null;
+    public bool BrokerExited { get; set; }
+    public bool Exited => BrokerExited || (Handle != IntPtr.Zero && (!Native.IsWindow(Handle)
+        || (Container != IntPtr.Zero ? Native.GetParent(Handle) != Container : ReadWindowTitle(Handle) != Title)));
     public DateTime? WorkingSince { get; set; }
-
-    public void Start()
-    {
-        var alias = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Microsoft", "WindowsApps", "wt.exe");
-        if (!File.Exists(alias))
-            throw new FileNotFoundException("找不到 Windows Terminal。请安装 Windows Terminal 并启用 wt.exe 执行别名。", alias);
-        if (!Directory.Exists(Cwd))
-            throw new DirectoryNotFoundException($"工作区目录不存在：{Cwd}");
-
-        var start = new ProcessStartInfo(alias) { UseShellExecute = false, WorkingDirectory = Cwd };
-        // 前台 WT 需要先完成首次显示，隐藏启动只用于后台会话。
-        if (PreserveBackground) start.WindowStyle = ProcessWindowStyle.Hidden;
-        start.Environment.Remove("PI_DESK_TERM");
-        start.Environment.Remove("PI_DESK_WINDOW_TOKEN");
-        // --focus 是 Windows Terminal 的「专注模式」（隐藏 WT 自身标签栏与标题栏），与抢前台焦点无关，后台创建也必须带上。
-        var args = new List<string> { "--window", "new", "--focus", "new-tab" };
-        args.AddRange(new[]
-        {
-            "--startingDirectory", Cwd,
-            "--title", Title, "--suppressApplicationTitle", "--inheritEnvironment",
-        });
-        AppendCommand(args, start.Environment);
-        foreach (var arg in args) start.ArgumentList.Add(arg.Replace(";", "\\;", StringComparison.Ordinal));
-        _launcher = Process.Start(start) ?? throw new InvalidOperationException("Windows Terminal 未启动。");
-        LaunchedAt = DateTime.Now;
-        Log($"请求 Windows Terminal tag={Tag} cwd={Cwd} session={SessionFile ?? "新终端"}");
-    }
 
     internal void AppendCommand(List<string> args, IDictionary<string, string?> environment)
     {
@@ -466,8 +430,6 @@ internal sealed class TerminalWindow
             args.AddRange(launch.Command);
         }
     }
-
-    public IntPtr FindHandle() => FindHandle(Title);
 
     public static IntPtr FindHandle(string title)
     {
@@ -523,12 +485,6 @@ internal sealed class TerminalWindow
         return copied > 0 ? sb.ToString(0, copied) : "";
     }
 
-    public void ReleaseLauncher()
-    {
-        _launcher?.Dispose();
-        _launcher = null;
-    }
-
     public static void Log(string message)
     {
         try
@@ -544,13 +500,8 @@ internal sealed class TerminalWindow
     }
 }
 
-#if CONPTY_PREVIEW
-internal sealed partial class TerminalHost : TerminalView
-#else
 internal sealed partial class TerminalHost : HwndHost
-#endif
 {
-    private static readonly TimeSpan AttachTimeout = TimeSpan.FromSeconds(12);
     private static readonly string TermsDir = Path.Combine(App.Runtime, "terms");
     private static readonly string StatePath = Path.Combine(App.Storage, "state.json");
     private static readonly string DetachedPath = Path.Combine(
@@ -563,8 +514,7 @@ internal sealed partial class TerminalHost : HwndHost
     private readonly HashSet<string> _warnedDuplicates = new(StringComparer.OrdinalIgnoreCase);
     private DateTime _lastExternalScanUtc = DateTime.MinValue;
     private readonly List<TerminalWindow> _closing = new();
-#if !CONPTY_PREVIEW
-    private readonly DispatcherTimer _attachTimer = new() { Interval = TimeSpan.FromMilliseconds(25) };
+    private readonly DispatcherTimer _legacyCloseTimer = new() { Interval = TimeSpan.FromMilliseconds(25) };
     private static readonly bool TraceFocus = Environment.GetEnvironmentVariable("PI_DESK_TRACE_FOCUS") == "1";
     private readonly DispatcherTimer _inputHandoff = new() { Interval = TimeSpan.FromMilliseconds(70) };
     private readonly DispatcherTimer _alignmentTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
@@ -577,7 +527,6 @@ internal sealed partial class TerminalHost : HwndHost
     private readonly ResizeGrips _resizeGrips;
     private int _alignmentTicks;
     private IntPtr _surface;
-#endif
     private TerminalWindow? _active;
     private bool _hostMinimized;
     private bool _externalScanComplete;
@@ -588,13 +537,12 @@ internal sealed partial class TerminalHost : HwndHost
     public event Action<string, string>? StartFailed;
     public event Action<string>? BackgroundStartFailed;
 
-#if !CONPTY_PREVIEW
     public TerminalHost()
     {
         _resizeGrips = new ResizeGrips(() => FocusActive());
         Focusable = true;
         Visibility = Visibility.Hidden;
-        _attachTimer.Tick += (_, _) => AttachWindows();
+        _legacyCloseTimer.Tick += (_, _) => PollLegacyClose();
         _inputHandoff.Tick += (_, _) =>
         {
             _inputHandoff.Stop();
@@ -625,7 +573,7 @@ internal sealed partial class TerminalHost : HwndHost
 
     protected override void DestroyWindowCore(HandleRef hwnd)
     {
-        if (CloseAllOnExit) Shutdown(clearDetached: true);
+        if (CloseAllOnExit) Shutdown();
         else DetachAll(_active?.Key);
         _surface = IntPtr.Zero;
         _resizeGrips.Reset();
@@ -638,82 +586,12 @@ internal sealed partial class TerminalHost : HwndHost
         ResizeActive();
     }
 
-    private void AttachWindows()
+    private void PollLegacyClose()
     {
-        if (_surface == IntPtr.Zero) return;
         _closing.RemoveAll(TryCloseWindow);
-        foreach (var window in _windows.Values.Where(w => w.Handle == IntPtr.Zero).ToList())
-        {
-            if (window.LaunchedAt is null)
-            {
-                if (window.PreserveBackground && !ReferenceEquals(_active, window) && IsComposing())
-                {
-                    if (DateTime.Now - window.StartedAt >= AttachTimeout)
-                        FailStart(window, "输入法仍在组词，后台终端启动超时。请在选词后重试。");
-                    continue;
-                }
-                if (IsClosing(window))
-                {
-                    if (DateTime.Now - window.StartedAt >= AttachTimeout)
-                        FailStart(window, "旧终端仍在关闭。请关闭旧终端后再打开会话。");
-                    continue;
-                }
-                try
-                {
-                    CaptureLaunchForeground(window);
-                    window.Start();
-                }
-                catch (Exception error) when (error is IOException or InvalidOperationException or Win32Exception)
-                {
-                    FailStart(window, error.Message);
-                    continue;
-                }
-            }
-            var hwnd = window.FindHandle();
-            if (hwnd == IntPtr.Zero)
-            {
-                if (window.LaunchExitCode is int code && code != 0)
-                    FailStart(window, $"Windows Terminal 启动失败，退出码 {code}。");
-                else if (window.LaunchedAt is { } launched && DateTime.Now - launched >= AttachTimeout)
-                    FailStart(window, "等待 Windows Terminal 窗口超时。请确认 WT 启用了在标题栏显示终端标题。");
-                continue;
-            }
-
-            // InputSite 可能早于 WT 首次显示出现。后台启动则无需等待外框可见。
-            var waitingForShow = !window.PreserveBackground && !Native.IsWindowVisible(hwnd);
-            if (waitingForShow || FindInputSite(hwnd) == IntPtr.Zero)
-            {
-                if (DateTime.Now - window.LaunchedAt >= AttachTimeout)
-                    FailStart(window, waitingForShow ? "等待 Windows Terminal 显示超时。" : "等待 Windows Terminal 输入窗口超时。请检查 Windows Terminal 版本。");
-                continue;
-            }
-
-            try
-            {
-                var selected = ReferenceEquals(_active, window);
-                var hadForeground = Native.GetForegroundWindow() == hwnd;
-                window.Handle = hwnd;
-                // 即使请求了隐藏，独立的 WT 仍可能在初始化结束时抢走焦点。
-                // 让未选中的 WT 也立即进入隐藏容器，由宿主控制其可见性。
-                EmbedHandle(window, hwnd);
-                window.ReleaseLauncher();
-                if (hadForeground)
-                {
-                    // 兼容忽略隐藏请求的 WT，用户已经切到别处时保留新的前台窗口。
-                    var fg = Native.GetForegroundWindow();
-                    if ((fg == IntPtr.Zero || fg == hwnd) && Native.IsWindow(window.PreviousForeground))
-                        Native.SetForegroundWindow(window.PreviousForeground);
-                }
-                if (selected) ShowActive(renewFocus: true);
-                TerminalWindow.Log($"接管 Windows Terminal tag={window.Tag} hwnd=0x{hwnd:X} selected={selected}");
-            }
-            catch (Win32Exception error)
-            {
-                FailStart(window, $"嵌入 Windows Terminal 失败（{error.NativeErrorCode}）：{error.Message}");
-            }
-        }
-        if (_closing.All(w => w.CloseTimedOut) && _windows.Values.All(w => w.Handle != IntPtr.Zero))
-            _attachTimer.Stop();
+        foreach (var waiting in _windows.Values.Where(w => w.WaitForCloseTag != null && !IsClosing(w)).ToList())
+            Launch(waiting);
+        if (!_closing.Any(w => w.Handle != IntPtr.Zero && !w.CloseTimedOut)) _legacyCloseTimer.Stop();
     }
 
     private void EmbedHandle(TerminalWindow window, IntPtr hwnd)
@@ -770,18 +648,6 @@ internal sealed partial class TerminalHost : HwndHost
         }
     }
 
-    private void FailStart(TerminalWindow window, string message)
-    {
-        TerminalWindow.Log($"终端启动失败 tag={window.Tag}：{message}");
-        var background = window.PreserveBackground && !ReferenceEquals(_active, window);
-        CloseKey(window.Key);
-        if (background) BackgroundStartFailed?.Invoke(message);
-        else Dispatcher.BeginInvoke(() => StartFailed?.Invoke(window.Key, message));
-    }
-
-    /// immediate=false 时节流 WT 的尺寸同步：首次立即生效，连续变化期间推迟到停顿 TerminalResizeQuiet 后。
-    /// 嵌入后 PiDesk 与 WT 的输入队列相连，SWP_ASYNCWINDOWPOS 不再异步，每次改尺寸 UI 线程都要等 WT
-    /// 完成布局（实测约 40 ms），WT 还会把新尺寸传给 ConPTY 让 Pi 整屏重排。拖动缩放时逐像素同步会严重卡顿。
     private void ResizeActive(bool immediate = false)
     {
         if (_active is not { Handle: var hwnd, Container: var container }
@@ -854,6 +720,7 @@ internal sealed partial class TerminalHost : HwndHost
     {
         if (_interactiveResize == active) return;
         _interactiveResize = active;
+        if (!active) ResizeSelected();
         if (!active) ResizeActive(immediate: true);
     }
 
@@ -862,6 +729,11 @@ internal sealed partial class TerminalHost : HwndHost
 
     public void FocusActive(bool renewFocus = false)
     {
+        if (_active is { Handle: 0 })
+        {
+            FocusConsole();
+            return;
+        }
         if (_active is not { } active || Visibility != Visibility.Visible || !IsHostForeground()) return;
         if (_inputHandoff.IsEnabled) return;
         FocusActiveTerminal(renewFocus);
@@ -874,6 +746,7 @@ internal sealed partial class TerminalHost : HwndHost
 
     public void SuspendFocusRecovery()
     {
+        _view.CancelFocus();
         _inputHandoff.Stop();
         if (_active is not null) _active.NeedsInitialFocus = false;
         _alignmentTimer.Stop();
@@ -967,7 +840,6 @@ internal sealed partial class TerminalHost : HwndHost
         if (EnsureActiveVisible()) FocusActive(renewFocus);
     }
 
-#endif
     public string OpenSession(string? sessionFile, string cwd, bool activate = true, string? waitForCloseTag = null, bool createdByMcp = false)
     {
         var key = sessionFile ?? $"new:{Guid.NewGuid():N}";
@@ -1010,79 +882,6 @@ internal sealed partial class TerminalHost : HwndHost
         || (window.SessionFile is not null && _closing.Any(w =>
             !w.Exited && string.Equals(w.SessionFile, window.SessionFile, StringComparison.OrdinalIgnoreCase)));
 
-#if !CONPTY_PREVIEW
-    private static bool IsComposing()
-    {
-        // 同一 WT 线程上的新窗口会结束搜狗拼音的组词。只检查组词窗口是否可见。
-        var candidate = IntPtr.Zero;
-        while ((candidate = Native.FindWindowEx(IntPtr.Zero, candidate, "SoPY_Comp", null)) != IntPtr.Zero)
-            if (Native.IsWindowVisible(candidate)) return true;
-        return false;
-    }
-
-    private void CaptureLaunchForeground(TerminalWindow window)
-    {
-        var fg = Native.GetForegroundWindow();
-        window.PreviousForeground = TerminalWindow.IsPiDeskTerminalWindow(fg)
-            ? _windows.Values.FirstOrDefault(w => w.Handle == IntPtr.Zero && w.FindHandle() == fg)?.PreviousForeground ?? IntPtr.Zero
-            : fg;
-    }
-
-    private string OpenWindow(TerminalWindow window, bool activate = true)
-    {
-        window.PreserveBackground = !activate;
-        try
-        {
-            if (!IsClosing(window) && (activate || !IsComposing()))
-            {
-                CaptureLaunchForeground(window);
-                window.Start();
-            }
-        }
-        catch (Exception error) when (error is IOException or InvalidOperationException or Win32Exception)
-        {
-            window.ReleaseLauncher();
-            TerminalWindow.Log($"启动终端失败：{error.Message}");
-            if (activate) StartFailed?.Invoke(window.Key, error.Message);
-            else BackgroundStartFailed?.Invoke(error.Message);
-            return "";
-        }
-        _windows.Add(window.Key, window);
-        if (activate) ActivateKey(window.Key);
-        _attachTimer.Start();
-        PublishState();
-        return window.Key;
-    }
-
-    public bool ActivateKey(string key)
-    {
-        if (!_windows.TryGetValue(key, out var window) || window.Exited) return false;
-        if (!ReferenceEquals(_active, window))
-        {
-            var previous = _active;
-            SuspendFocusRecovery();
-            _active = window;
-            window.NeedsInitialFocus = true;
-            ShowActive(renewFocus: true);
-            if (previous is not null)
-            {
-                HideContainer(previous);
-            }
-            PublishState();
-            return true;
-        }
-        ShowActive();
-        PublishState();
-        return true;
-    }
-
-    public void SetHostMinimized(bool minimized)
-    {
-        if (_hostMinimized == minimized) return;
-        _hostMinimized = minimized;
-        PublishState();
-    }
-
     private void HideActive()
     {
         SuspendFocusRecovery();
@@ -1102,27 +901,11 @@ internal sealed partial class TerminalHost : HwndHost
                 Native.SWP_NOSIZE | Native.SWP_NOMOVE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_HIDEWINDOW);
     }
 
-    public void CloseKey(string key)
-    {
-        if (!_windows.Remove(key, out var window)) return;
-        if (ReferenceEquals(_active, window)) HideActive();
-        if (!TryCloseWindow(window))
-        {
-            _closing.Add(window);
-            _attachTimer.Start();
-        }
-        PublishState();
-    }
-
     private static bool TryCloseWindow(TerminalWindow window)
     {
-        if (window.LaunchedAt is not { } launched) return true;
-        if (window.Handle == IntPtr.Zero) window.Handle = window.FindHandle();
         var hwnd = window.Handle;
-        if (hwnd == IntPtr.Zero && (window.LaunchExitCode is null or 0) && DateTime.Now - launched < AttachTimeout)
-            return false;
-        window.ReleaseLauncher();
-        if (hwnd == IntPtr.Zero || window.Exited)
+        if (hwnd == IntPtr.Zero) return window.Exited;
+        if (window.Exited)
         {
             if (window.Container != IntPtr.Zero) Native.DestroyWindow(window.Container);
             return true;
@@ -1145,13 +928,13 @@ internal sealed partial class TerminalHost : HwndHost
         return false;
     }
 
-#endif
     public string? RestartKey(string key, bool activate = true)
     {
         if (!_windows.TryGetValue(key, out var window) || window.Kind is TerminalKind.Update or TerminalKind.Check) return null;
         var show = activate || ReferenceEquals(_active, window);
         var oldTag = window.Tag;
         CloseKey(key);
+        if (_windows.ContainsKey(key)) return null;
         var next = window.Kind == TerminalKind.Shell
             ? OpenShell(window.Cwd, show, waitForCloseTag: oldTag)
             : OpenSession(window.SessionFile, window.Cwd, show, waitForCloseTag: oldTag, createdByMcp: window.CreatedByMcp);
@@ -1174,7 +957,7 @@ internal sealed partial class TerminalHost : HwndHost
 
     public bool SyncWindows(IReadOnlySet<string>? visibleSessions = null, bool forceExternalScan = true)
     {
-        _closing.RemoveAll(TryCloseWindow);
+        PollLegacyClose();
         foreach (var window in _windows.Values.ToList())
         {
             if (window.Exited)
@@ -1573,17 +1356,16 @@ internal sealed partial class TerminalHost : HwndHost
         return false;
     }
 
-#if !CONPTY_PREVIEW
-    public (bool Success, string? Error, RebuildSession[] Fallback) DetachAll(string? activeKey)
+    private (bool Success, string? Error, RebuildSession[] Fallback) DetachLegacy(string? activeKey)
     {
-        if (_windows.Count == 0 && _closing.Count == 0)
+        if (!_windows.Values.Concat(_closing).Any(w => w.Handle != IntPtr.Zero))
             return (true, null, Array.Empty<RebuildSession>());
 
-        if (!FlushClosing() || _windows.Values.Any(w => w.Handle == IntPtr.Zero && !w.Exited))
+        if (!FlushClosing() && _closing.Any(w => w.Handle != IntPtr.Zero))
             return (false, "终端正在启动或关闭，请稍后再试。", Array.Empty<RebuildSession>());
         var existing = ReadDetachedForMerge();
         if (existing is null) return (false, "无法读取后台终端清单，请稍后再试。", Array.Empty<RebuildSession>());
-        _attachTimer.Stop();
+        _legacyCloseTimer.Stop();
         HideActive();
 
         var detachedEntries = new List<DetachedTerminal>();
@@ -1601,7 +1383,7 @@ internal sealed partial class TerminalHost : HwndHost
 
         foreach (var window in _windows.Values.ToList())
         {
-            if (window.Handle == IntPtr.Zero) window.Handle = window.FindHandle();
+            if (window.Handle == IntPtr.Zero) continue;
             var hwnd = window.Handle;
             if (hwnd != IntPtr.Zero && !window.Exited)
             {
@@ -1649,7 +1431,6 @@ internal sealed partial class TerminalHost : HwndHost
             }
             else
             {
-                window.ReleaseLauncher();
                 deadKeys.Add(window.Key);
                 if (window.Kind == TerminalKind.Session && File.Exists(window.SessionFile))
                     fallbackRebuild.Add(new RebuildSession(window.SessionFile!, window.Cwd, window.Title));
@@ -1681,7 +1462,6 @@ internal sealed partial class TerminalHost : HwndHost
                     if (Native.IsWindow(w.Handle) && Native.GetParent(w.Handle) == IntPtr.Zero)
                     {
                         Native.SetWindowPos(w.Handle, IntPtr.Zero, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
-                        w.ReleaseLauncher();
                         _windows.Remove(w.Key);
                     }
                 }
@@ -1704,7 +1484,6 @@ internal sealed partial class TerminalHost : HwndHost
                 Native.DestroyWindow(w.Container);
                 w.Container = IntPtr.Zero;
             }
-            w.ReleaseLauncher();
             _windows.Remove(w.Key);
             TerminalWindow.Log($"脱离 Windows Terminal tag={w.Tag} hwnd=0x{w.Handle:X}");
         }
@@ -1732,7 +1511,7 @@ internal sealed partial class TerminalHost : HwndHost
         }
     }
 
-    public (int Count, string? ActiveKey) ReattachDetached()
+    private (int Count, string? ActiveKey) ReattachDetached()
     {
         if (_surface == IntPtr.Zero || !File.Exists(DetachedPath)) return (0, null);
 
@@ -1837,7 +1616,6 @@ internal sealed partial class TerminalHost : HwndHost
         }
     }
 
-#endif
     private static void DeleteFileQuiet(string path)
     {
         try
@@ -1850,22 +1628,6 @@ internal sealed partial class TerminalHost : HwndHost
         }
     }
 
-#if !CONPTY_PREVIEW
-    public void Shutdown(bool clearDetached = false)
-    {
-        _attachTimer.Stop();
-        HideActive();
-        foreach (var window in _windows.Values.Concat(_closing))
-        {
-            if (!TryCloseWindow(window)) window.ReleaseLauncher();
-        }
-        _windows.Clear();
-        _closing.Clear();
-        if (clearDetached) DeleteFileQuiet(DetachedPath);
-        PublishState(alive: false);
-    }
-
-#endif
     private void PublishState(bool alive = true)
     {
         try
