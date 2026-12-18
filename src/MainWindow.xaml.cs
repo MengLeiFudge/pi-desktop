@@ -365,6 +365,9 @@ public partial class MainWindow : Window
     private bool _loadingSessions;
     private bool _pollAgain;
     private bool _showArchived;
+    private readonly HashSet<string> _collapsedArchives = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _collapsedArchiveSearch = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string> CollapsedArchiveWorkspaces => Filter.Text.Trim().Length == 0 ? _collapsedArchives : _collapsedArchiveSearch;
     private bool _hasCustomWorkOrder;
     private bool _hasFullSessionScan;
     private bool _initialCollapseApplied;
@@ -1227,7 +1230,7 @@ public partial class MainWindow : Window
           .Append(_activeFile ?? "").Append('\n')
           .Append(_showArchived ? $"arch:{_archivedLimit}" : $"arch:0:{_workspacePageLimit}:{_searchLimit}").Append('\n');
         foreach (var cwd in _workOrder) sb.Append(cwd).Append('\n');
-        foreach (var c in _collapsed.OrderBy(item => item, StringComparer.OrdinalIgnoreCase)) sb.Append("col:").Append(c).Append('\n');
+        foreach (var c in (_showArchived ? CollapsedArchiveWorkspaces : _collapsed).OrderBy(item => item, StringComparer.OrdinalIgnoreCase)) sb.Append("col:").Append(c).Append('\n');
         foreach (var p in _workspaceLimits.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
             sb.Append("lim:").Append(p.Key).Append(':').Append(p.Value).Append('\n');
         foreach (var workspace in _loaded)
@@ -1335,8 +1338,11 @@ public partial class MainWindow : Window
                 var ws = group.First().Workspace;
                 var counts = fullCountsByCwd.GetValueOrDefault(ws.Cwd);
                 visibleWorkspaceKeys.Add(ws.Cwd);
-                rows.Add(GetOrUpdateWorkspaceRow(ws.Cwd, ws.Name, ChevronExpanded, counts.Run, counts.Open, active: false, expanded: true));
+                var expanded = !CollapsedArchiveWorkspaces.Contains(ws.Cwd);
+                rows.Add(GetOrUpdateWorkspaceRow(ws.Cwd, ws.Name, expanded ? ChevronExpanded : ChevronCollapsed,
+                    counts.Run, counts.Open, active: false, expanded: expanded));
                 workspaceCount += 1;
+                if (!expanded) continue;
                 foreach (var entry in group)
                 {
                     visibleVmKeys.Add(entry.Session.File);
@@ -1349,7 +1355,7 @@ public partial class MainWindow : Window
                 rows.Add(new LoadMoreRowVm
                 {
                     IsArchived = true,
-                    Label = $"加载更多已归档（已显示 {shownArchived} / {shownArchived + remainingArchived}）",
+                    Label = $"加载更多已归档（已加载 {shownArchived} / {shownArchived + remainingArchived}）",
                 });
             }
         }
@@ -1831,6 +1837,7 @@ public partial class MainWindow : Window
     private void OnFilterChanged(object sender, TextChangedEventArgs e)
     {
         UpdatePlaceholder();
+        _collapsedArchiveSearch.Clear();
         _archivedLimit = 50;
         _searchLimit = MaxSearchResults;
         RenderCurrent();
@@ -2312,7 +2319,7 @@ public partial class MainWindow : Window
 
     private void OnWorkspaceMouseDown(object sender, MouseButtonEventArgs e)
     {
-        if (InsideButton(e.OriginalSource)) return;
+        if (_showArchived || InsideButton(e.OriginalSource)) return;
         _dragStart = e.GetPosition(this);
     }
 
@@ -2340,7 +2347,7 @@ public partial class MainWindow : Window
 
     private void OnWorkspaceDragOver(object sender, DragEventArgs e)
     {
-        if (sender is not Border border || border.DataContext is not WorkspaceRowVm target) return;
+        if (_showArchived || sender is not Border border || border.DataContext is not WorkspaceRowVm target) return;
         if (!e.Data.GetDataPresent(DataFormats.UnicodeText)) return;
         var fromCwd = e.Data.GetData(DataFormats.UnicodeText) as string;
         if (string.IsNullOrEmpty(fromCwd) || string.Equals(fromCwd, target.Cwd, StringComparison.OrdinalIgnoreCase))
@@ -2368,7 +2375,7 @@ public partial class MainWindow : Window
 
     private void OnWorkspaceDrop(object sender, DragEventArgs e)
     {
-        if (sender is not Border border || border.DataContext is not WorkspaceRowVm target) return;
+        if (_showArchived || sender is not Border border || border.DataContext is not WorkspaceRowVm target) return;
         var pos = e.GetPosition(border);
         var after = pos.Y > border.ActualHeight / 2;
         border.BorderThickness = new Thickness(0);
@@ -2401,10 +2408,10 @@ public partial class MainWindow : Window
         _dragStart = null;
         if (InsideButton(e.OriginalSource)) return;
         if (sender is not FrameworkElement { DataContext: WorkspaceRowVm workspace }) return;
-        // 归档视图与搜索视图固定展开，不修改普通视图的 _collapsed 状态。
-        if (_showArchived || Filter.Text.Trim().Length > 0) return;
-        _activeCwd = workspace.Cwd;
-        if (!_collapsed.Remove(workspace.Cwd)) _collapsed.Add(workspace.Cwd);
+        if (!_showArchived && Filter.Text.Trim().Length > 0) return;
+        if (!_showArchived) _activeCwd = workspace.Cwd;
+        var collapsed = _showArchived ? CollapsedArchiveWorkspaces : _collapsed;
+        if (!collapsed.Remove(workspace.Cwd)) collapsed.Add(workspace.Cwd);
         RenderCurrent();
     }
 
