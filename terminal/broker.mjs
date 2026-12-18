@@ -12,8 +12,6 @@ const pty = require("node-pty");
 const MAX_LINE_CHARS = 32 * 1024 * 1024;
 const AUTH_TIMEOUT_MS = 5000;
 const MAX_PENDING_CHARS = 1024 * 1024;
-const MAX_OUTPUT_BATCH = 64 * 1024;
-const OUTPUT_BATCH_MS = 8;
 const WORKER_DATA_BATCH = 128 * 1024;
 const WORKER_HIGH_WATER = 1024 * 1024;
 const WORKER_LOW_WATER = 256 * 1024;
@@ -235,11 +233,6 @@ function writeLine(client, payload) {
 }
 
 function clearSub(client) {
-  const sub = client.sub;
-  if (sub?.flushTimer) {
-    clearTimeout(sub.flushTimer);
-    sub.flushTimer = null;
-  }
   client.sub = null;
 }
 
@@ -352,52 +345,31 @@ function markOverflow(client, sub) {
   sub.pendingReset = null;
   sub.needsSnapshot = true;
   sub.phase = "stalled";
-  if (sub.flushTimer) {
-    clearTimeout(sub.flushTimer);
-    sub.flushTimer = null;
-  }
   if (!client.paused) {
     const term = terminals.get(sub.tag);
     if (term) requestSnapshot(client, term, sub);
   }
 }
 
-function scheduleFlush(client, sub, delay) {
-  if (client.closed || sub.flushTimer) return;
-  sub.flushTimer = setTimeout(() => {
-    sub.flushTimer = null;
-    if (client.closed || client.sub !== sub) return;
-    flushIncremental(client);
-  }, delay);
-}
-
-function flushIncremental(client) {
-  if (client.closed || client.paused) return;
-  const sub = client.sub;
-  if (!sub || sub.phase !== "streaming" || sub.pending.length === 0) return;
-  let text = sub.pending.join("");
-  if (text.length > MAX_OUTPUT_BATCH) {
-    let cut = MAX_OUTPUT_BATCH;
-    const code = text.charCodeAt(cut - 1);
-    if (code >= 0xd800 && code <= 0xdbff) cut -= 1;
-    const rest = text.slice(cut);
-    text = text.slice(0, cut);
-    sub.pending = [rest];
-    sub.pendingBytes = rest.length;
-  } else {
-    sub.pending = [];
-    sub.pendingBytes = 0;
-  }
-  const ok = writeLine(client, {
+// 当前终端一有输出就写管道。只有在等快照或管道反压时才积累增量。
+function sendOutput(client, sub, data) {
+  writeLine(client, {
     op: "output",
     tag: sub.tag,
     generation: sub.generation,
-    data: text,
+    data,
     reset: false,
     cols: sub.cols,
     rows: sub.rows,
   });
-  if (ok && sub.pending.length > 0 && !client.paused) scheduleFlush(client, sub, 0);
+}
+
+function flushPending(client, sub) {
+  if (client.paused || !sub.pending.length) return;
+  const data = sub.pending.join("");
+  sub.pending = [];
+  sub.pendingBytes = 0;
+  sendOutput(client, sub, data);
 }
 
 function deliverSnapshot(client, sub, snapshot) {
@@ -416,7 +388,7 @@ function deliverSnapshot(client, sub, snapshot) {
     rows: snapshot.rows,
   });
   if (!ok) return;
-  if (sub.pendingBytes > 0 && !client.paused) scheduleFlush(client, sub, 0);
+  flushPending(client, sub);
 }
 
 function requestSnapshot(client, term, sub) {
@@ -427,10 +399,6 @@ function requestSnapshot(client, term, sub) {
   sub.pending = [];
   sub.pendingBytes = 0;
   sub.pendingReset = null;
-  if (sub.flushTimer) {
-    clearTimeout(sub.flushTimer);
-    sub.flushTimer = null;
-  }
   sub.cols = term.cols;
   sub.rows = term.rows;
   flushWorkerPendingNow(term);
@@ -443,25 +411,8 @@ function deliverIncremental(client, sub, data, term) {
     return;
   }
   if (sub.phase === "stalled") return;
-  if (sub.phase === "pending") {
-    appendPending(client, sub, data);
-    return;
-  }
-  if (client.paused) {
-    appendPending(client, sub, data);
-    return;
-  }
-  appendPending(client, sub, data);
-  if (sub.phase !== "streaming") return;
-  if (sub.pendingBytes >= MAX_OUTPUT_BATCH) {
-    if (sub.flushTimer) {
-      clearTimeout(sub.flushTimer);
-      sub.flushTimer = null;
-    }
-    flushIncremental(client);
-  } else {
-    scheduleFlush(client, sub, OUTPUT_BATCH_MS);
-  }
+  if (sub.phase === "pending" || client.paused) appendPending(client, sub, data);
+  else sendOutput(client, sub, data);
 }
 
 function onDrain(client) {
@@ -478,7 +429,7 @@ function onDrain(client) {
     deliverSnapshot(client, sub, sub.pendingReset);
     if (client.paused) return;
   }
-  if (sub.phase === "streaming" && sub.pending.length > 0) flushIncremental(client);
+  if (sub.phase === "streaming") flushPending(client, sub);
 }
 
 function onSnapshotMessage(message) {
@@ -639,6 +590,11 @@ function finishTerminal(term, code) {
 }
 
 function onPtyExit(term, event) {
+  // node-pty 1.1 的 DLL 模式在输出管道关闭后仍保留转发线程和输入句柄。
+  // 只在收到退出事件后释放本终端的资源，不对退出中的子进程再次发信号。
+  const agent = term.pty._agent;
+  agent?.inSocket?.destroy();
+  agent?._conoutSocketWorker?.dispose();
   const code = Number.isInteger(event?.exitCode) ? event.exitCode : -1;
   finishTerminal(term, code);
 }
@@ -708,6 +664,8 @@ function handleOpen(client, message) {
       cwd,
       env,
       useConpty: true,
+      // 随 node-pty 发布的 ConPTY 可直接转发 VT 输出，避免系统控制台按约 16 ms 重绘。
+      useConptyDll: true,
       windowsHide: true,
     });
   } catch (err) {
@@ -767,7 +725,6 @@ function handleSelect(client, message) {
     pendingBytes: 0,
     pendingReset: null,
     needsSnapshot: false,
-    flushTimer: null,
   };
   client.sub = sub;
   const term = terminals.get(tag);

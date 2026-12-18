@@ -720,7 +720,6 @@ internal sealed partial class TerminalHost : HwndHost
     {
         if (_interactiveResize == active) return;
         _interactiveResize = active;
-        if (!active) ResizeSelected();
         if (!active) ResizeActive(immediate: true);
     }
 

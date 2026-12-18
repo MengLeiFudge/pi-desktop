@@ -9,7 +9,7 @@ const SCROLLBACK = 1000;
 const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
 
-/** @type {Map<string, {tag: string, ops: Array<(q: any) => any>, running: boolean, state: any}>} */
+/** @type {Map<string, {tag: string, ops: Array<string | ((q: any) => void)>, running: boolean, state: any}>} */
 const queues = new Map();
 
 function post(message) {
@@ -59,7 +59,10 @@ function enqueue(tag, op) {
     q = { tag, ops: [], running: false, state: null };
     queues.set(tag, q);
   }
-  q.ops.push(op);
+  // 解析器忙时只合并相邻输出，不能跨越快照或改尺寸操作。
+  const last = q.ops.length - 1;
+  if (typeof op === "string" && typeof q.ops[last] === "string") q.ops[last] += op;
+  else q.ops.push(op);
   if (!q.running) void drainQueue(q);
 }
 
@@ -69,9 +72,13 @@ async function drainQueue(q) {
     while (q.ops.length > 0) {
       const op = q.ops.shift();
       try {
-        await op(q);
+        if (typeof op === "string") {
+          if (q.state) await writeTerminal(q.state.terminal, op);
+        } else op(q);
       } catch (err) {
         post({ type: "error", tag: q.tag, message: String(err?.message ?? err) });
+      } finally {
+        if (typeof op === "string") post({ type: "ack", tag: q.tag, bytes: op.length });
       }
     }
   } finally {
@@ -108,15 +115,7 @@ function handleMessage(message) {
     }
     case "data": {
       if (typeof message.data !== "string" || message.data.length === 0) return;
-      const data = message.data;
-      enqueue(tag, async (q) => {
-        if (!q.state) {
-          post({ type: "ack", tag, bytes: data.length });
-          return;
-        }
-        await writeTerminal(q.state.terminal, data);
-        post({ type: "ack", tag, bytes: data.length });
-      });
+      enqueue(tag, message.data);
       break;
     }
     case "resize": {

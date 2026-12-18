@@ -164,7 +164,7 @@ internal sealed partial class TerminalHost
                 while (await reader.ReadLineAsync() is { } line)
                 {
                     using var doc = JsonDocument.Parse(line);
-                    await Dispatcher.InvokeAsync(() => Dispatch(doc.RootElement, line), DispatcherPriority.Background);
+                    await Dispatcher.InvokeAsync(() => Dispatch(doc.RootElement, line), DispatcherPriority.Input);
                 }
             }
         }
@@ -323,7 +323,7 @@ internal sealed partial class TerminalHost
 
     private void ResizeSelected()
     {
-        if (_active is { Handle: 0 } window && !_interactiveResize && !_hostMinimized)
+        if (_active is { Handle: 0 } window && !_hostMinimized)
             Send(new { op = "resize", tag = window.Tag, cols = _view.Columns, rows = _view.Rows });
     }
 

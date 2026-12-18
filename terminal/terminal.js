@@ -147,11 +147,7 @@ window.addEventListener('wheel', event => {
   if (dy) term.input(reportMouse(event, dy < 0 ? 64 : 65).repeat(Math.abs(dy)));
   if (dx) term.input(reportMouse(event, dx < 0 ? 66 : 67).repeat(Math.abs(dx)));
 }, { capture: true, passive: false });
-let resizeTimer;
-new ResizeObserver(() => {
-  clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => fit.fit(), 80);
-}).observe(screenElement);
+new ResizeObserver(() => fit.fit()).observe(screenElement);
 term.onResize(({ cols, rows }) => host.postMessage({ op: 'size', cols, rows }));
 
 // 顺序写入完整的 VT 流。切换时等上一次 write 结束后再 reset，旧数据不会落入新标签。
