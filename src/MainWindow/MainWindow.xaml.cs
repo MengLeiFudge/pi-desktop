@@ -85,11 +85,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         Terminal.AttachView(ConsoleView);
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        if (directory.Name.Equals("out", StringComparison.OrdinalIgnoreCase) && directory.Parent is { } source
-            && File.Exists(Path.Combine(source.FullName, "PiDesk.csproj"))
-            && File.Exists(Path.Combine(source.FullName, "scripts", "rebuild.ps1")))
-            RebuildMenuItem.Visibility = ExportExeMenuItem.Visibility = Visibility.Visible;
+        if (DesktopUpdate.SourceRoot != null) DeveloperMenuItem.Visibility = Visibility.Visible;
         SourceInitialized += OnWindowSourceInitialized;
         DpiChanged += (_, e) => UpdateWindowInsets(e.NewDpi);
         RestoreWindow();
@@ -374,7 +370,7 @@ public partial class MainWindow : Window
 
     private async Task RestoreRebuildSessions(string path)
     {
-        RebuildMenuItem.IsEnabled = false;
+        CheckUpdateMenuItem.IsEnabled = RebuildMenuItem.IsEnabled = false;
         try
         {
             var state = DesktopRebuild.TakeSessions(path);
@@ -418,7 +414,7 @@ public partial class MainWindow : Window
         }
         finally
         {
-            RebuildMenuItem.IsEnabled = true;
+            CheckUpdateMenuItem.IsEnabled = RebuildMenuItem.IsEnabled = true;
         }
     }
 

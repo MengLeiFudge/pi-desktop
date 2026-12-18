@@ -244,6 +244,15 @@
             <Border x:Name="Chrome" Background="Transparent" CornerRadius="4"
                     Padding="{TemplateBinding Padding}">
               <DockPanel>
+                <TextBlock x:Name="Arrow" DockPanel.Dock="Right" Text="›" Margin="18,0,0,0" Visibility="Collapsed" />
+                <Popup x:Name="PART_Popup" Placement="Right" PlacementTarget="{Binding ElementName=Chrome}"
+                       IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}"
+                       AllowsTransparency="True" Focusable="False">
+                  <Border Background="{StaticResource BgSide}" BorderBrush="{StaticResource BorderSoft}"
+                          BorderThickness="1" CornerRadius="6" Padding="4">
+                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle" />
+                  </Border>
+                </Popup>
                 <TextBlock DockPanel.Dock="Right" Text="{TemplateBinding InputGestureText}"
                            Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center">
                   <TextBlock.Style>
@@ -261,6 +270,9 @@
               </DockPanel>
             </Border>
             <ControlTemplate.Triggers>
+              <Trigger Property="HasItems" Value="True">
+                <Setter TargetName="Arrow" Property="Visibility" Value="Visible" />
+              </Trigger>
               <Trigger Property="IsHighlighted" Value="True">
                 <Setter TargetName="Chrome" Property="Background" Value="{StaticResource Layer}" />
               </Trigger>

@@ -78,6 +78,8 @@ try {
         throw "Published package still contains PDB files"
     }
 
+    $entries = @(Get-ChildItem -LiteralPath $stageApp -Force -Name)
+    [IO.File]::WriteAllLines((Join-Path $stageApp "pidesk-files.txt"), [string[]]$entries, (New-Object System.Text.UTF8Encoding($false)))
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     if (Test-Path -LiteralPath $tempZip) {
         Remove-Item -LiteralPath $tempZip -Force

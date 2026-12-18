@@ -49,8 +49,11 @@ pi-desktop/
 
 ## 构建与发布
 
-- 只有从源码目录下的 `out\PiDesk.exe` 启动时，「更多操作」才显示「编译并重开」和「导出 EXE…」。前者与根目录的 [`rebuild.cmd`](rebuild.cmd) 都调用 [`scripts/rebuild.ps1`](scripts/rebuild.ps1)。
-- 脚本会在 `obj\rebuild\` 暂存发布，成功后原子替换 `out\` 并重开新版，同时自动恢复正在运行的会话终端；构建日志位于 `%LOCALAPPDATA%\PiDesk\rebuild\build.log`。
+- 在「更多操作 → 检查更新」查看 GitHub 最新稳定版、当前版本和更新说明。确认后才下载或编译。更新只重开面板，后台终端继续运行。「更新 Pi」用于升级 Pi 本身。
+- 发布版请完整解压到独立目录，保留 `pidesk-files.txt`。更新会核对 Windows x64 压缩包的大小、GitHub 提供的 SHA-256 和程序版本。校验失败时保留当前程序。
+- 源码版从仓库的 `out\PiDesk.exe` 启动。自动更新要求 main 分支没有未提交的改动，并且能快进到发布标签。程序先在 obj 里编译目标提交，成功后才快进分支。若要编译本地修改，选择「更多操作 → 开发者工具 → 编译并重开」，或运行根目录的 [rebuild.cmd](rebuild.cmd)。
+- 自动更新时，旧程序保留在暂存目录下的 previous 文件夹中。发布版的暂存目录位于安装目录旁，源码版位于 obj 下，名称以 .pidesk-update- 开头。替换失败或新面板在启动后 4 秒内退出时，更新程序会尝试还原并打开旧面板。源码分支保留已快进的提交。
+- 手动编译脚本 [`scripts/rebuild.ps1`](scripts/rebuild.ps1) 会在 `obj\rebuild\` 暂存发布，成功后原子替换 `out\` 并重开新版，同时自动恢复正在运行的会话终端；构建日志位于 `%LOCALAPPDATA%\PiDesk\rebuild\build.log`。
 
 只做本地验证时，在仓库根目录运行以下命令。构建会检查终端依赖，需要安装时按 `terminal/package-lock.json` 执行 `npm ci`。
 

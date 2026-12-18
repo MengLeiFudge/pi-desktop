@@ -43,62 +43,6 @@ internal static class MigrationManager
 
     public static string DefaultConfigExportDir() => Path.Combine(Shell.AgentDir, "dist");
 
-    public static string DefaultExeExportDir()
-    {
-        for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
-        {
-            if (File.Exists(Path.Combine(folder.FullName, "PiDesk.csproj")))
-                return Path.Combine(folder.FullName, "dist");
-        }
-        var parent = Directory.GetParent(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-        return Path.Combine(parent?.FullName ?? AppContext.BaseDirectory, "dist");
-    }
-
-    public static ExportPackageResult ExportExe(string targetDirectory)
-    {
-        var sourceDir = Path.GetFullPath(AppContext.BaseDirectory);
-        var outDir = Path.GetFullPath(targetDirectory);
-        Directory.CreateDirectory(outDir);
-
-        const string internalRoot = "PiDesk";
-        var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
-        var zipPath = Path.Combine(outDir, $"PiDesk-{stamp}.zip");
-        var tempZip = Path.Combine(Path.GetTempPath(), $"pidesk-export-{Guid.NewGuid():N}.zip");
-        var count = 0;
-
-        try
-        {
-            using (var archive = ZipFile.Open(tempZip, ZipArchiveMode.Create))
-            {
-                foreach (var file in Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories))
-                {
-                    var rel = Path.GetRelativePath(sourceDir, file);
-                    if (ShouldSkipExeFile(rel)) continue;
-                    var entryName = $"{internalRoot}/{rel.Replace('\\', '/')}";
-                    archive.CreateEntryFromFile(file, entryName, CompressionLevel.Optimal);
-                    count += 1;
-                }
-            }
-
-            if (count == 0)
-                throw new InvalidOperationException($"当前运行目录没有可打包的 PiDesk 文件：{sourceDir}");
-
-            File.Copy(tempZip, zipPath, overwrite: true);
-            return new ExportPackageResult(zipPath, count, "");
-        }
-        finally
-        {
-            try
-            {
-                if (File.Exists(tempZip)) File.Delete(tempZip);
-            }
-            catch
-            {
-                // Ignore temp cleanup failure.
-            }
-        }
-    }
-
     public static async Task<ExportPackageResult> ExportConfigAsync(string targetDirectory)
     {
         var node = Shell.ResolveNode();
@@ -635,18 +579,5 @@ internal static class MigrationManager
     {
         if (PrivateFiles.Contains(rel)) return true;
         return PrivatePrefixes.Any(prefix => rel.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
-    }
-
-    private static bool ShouldSkipExeFile(string relPath)
-    {
-        var normalized = relPath.Replace('\\', '/');
-        if (normalized.StartsWith("dist/", StringComparison.OrdinalIgnoreCase)
-            || normalized.StartsWith(".codex/", StringComparison.OrdinalIgnoreCase))
-            return true;
-        if (normalized.Equals("broker.sha256", StringComparison.OrdinalIgnoreCase)) return false;
-        var ext = Path.GetExtension(normalized);
-        return ext.Equals(".pdb", StringComparison.OrdinalIgnoreCase)
-            || ext.Equals(".zip", StringComparison.OrdinalIgnoreCase)
-            || ext.Equals(".sha256", StringComparison.OrdinalIgnoreCase);
     }
 }

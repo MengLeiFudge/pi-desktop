@@ -28,9 +28,31 @@ public partial class MainWindow
         SaveWindow();
     }
 
+    private async void OnCheckUpdate(object sender, RoutedEventArgs e)
+    {
+        var dialog = new UpdateDialog { Owner = this };
+        if (dialog.ShowDialog() != true || dialog.StagingDirectory == null) return;
+        CheckUpdateMenuItem.IsEnabled = RebuildMenuItem.IsEnabled = false;
+        try
+        {
+            using var installer = DesktopUpdate.Install(dialog.StagingDirectory);
+            await installer.WaitForExitAsync();
+            if (!_closed && installer.ExitCode != 0)
+                MessageBox.Show(this, DesktopRebuild.ReadFailure() ?? "更新程序未能完成安装。", "PiDesk 更新失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or Win32Exception or UnauthorizedAccessException)
+        {
+            if (!_closed) MessageBox.Show(this, error.Message, "无法启动更新程序", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            CheckUpdateMenuItem.IsEnabled = RebuildMenuItem.IsEnabled = true;
+        }
+    }
+
     private async void OnRebuildClick(object sender, RoutedEventArgs e)
     {
-        RebuildMenuItem.IsEnabled = false;
+        CheckUpdateMenuItem.IsEnabled = RebuildMenuItem.IsEnabled = false;
         RebuildMenuItem.Header = "正在编译…";
         try
         {
@@ -50,7 +72,7 @@ public partial class MainWindow
         finally
         {
             RebuildMenuItem.Header = "编译并重开";
-            RebuildMenuItem.IsEnabled = true;
+            CheckUpdateMenuItem.IsEnabled = RebuildMenuItem.IsEnabled = true;
         }
     }
 
@@ -139,37 +161,6 @@ public partial class MainWindow
         {
             ExportConfigMenuItem.Header = "导出配置…";
             ExportConfigMenuItem.IsEnabled = true;
-        }
-    }
-
-    private void OnExportExe(object sender, RoutedEventArgs e)
-    {
-        var initialDir = MigrationManager.DefaultExeExportDir();
-        var dialog = new OpenFolderDialog
-        {
-            Title = "选择 PiDesk EXE 导出目录",
-        };
-        if (Directory.Exists(initialDir)) dialog.InitialDirectory = initialDir;
-        if (dialog.ShowDialog(this) != true) return;
-
-        ExportExeMenuItem.IsEnabled = false;
-        ExportExeMenuItem.Header = "正在导出 EXE…";
-        try
-        {
-            var result = MigrationManager.ExportExe(dialog.FolderName);
-            PromptOpenExportFolder(
-                "导出 EXE 成功",
-                $"PiDesk 迁移包已生成（{result.FileCount} 个文件）：\n{result.ZipPath}\n\n是否打开所在文件夹？",
-                result.ZipPath);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            MessageBox.Show(this, error.Message, "导出 EXE 失败", MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
-        finally
-        {
-            ExportExeMenuItem.Header = "导出 EXE…";
-            ExportExeMenuItem.IsEnabled = true;
         }
     }
 

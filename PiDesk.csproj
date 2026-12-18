@@ -26,6 +26,7 @@
   </Target>
 
   <ItemGroup>
+    <EmbeddedResource Include="scripts\install-update.ps1" LogicalName="PiDesk.install-update.ps1" />
     <Page Remove="src\App.xaml" />
     <ApplicationDefinition Include="src\App.xaml" />
     <Resource Include="resources\app.ico" />
