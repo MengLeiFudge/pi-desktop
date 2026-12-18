@@ -25,7 +25,7 @@ export default function (pi: ExtensionAPI) {
   const local = process.env.LOCALAPPDATA;
   if (!tag || !/^[a-f0-9]{32}$/.test(tag) || !local) return;
 
-  const runtimeDir = process.env.PI_DESK_PREVIEW_HOME || join(local, "PiDesk");
+  const runtimeDir = process.env.PI_DESK_HOME || process.env.PI_DESK_PREVIEW_HOME || join(local, "PiDesk");
   const termsDir = join(runtimeDir, "terms");
   const statusFile = join(termsDir, `${tag}.wt.json`);
   const inboxDir = join(runtimeDir, "inbox", tag);

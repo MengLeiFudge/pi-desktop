@@ -13,11 +13,15 @@ PiDesk 是 Windows 下的多工作区、多会话 Pi 桌面工作台。你可以
 
 ```text
 pi-desktop/
-├── src/            # WPF 桌面端源码（窗口、终端宿主、会话索引、批量归档/删除、迁移）
-├── terminal/       # ConPTY 后台服务、终端状态解析和 WebView2 视图
-├── bridge/         # MCP 服务器、CLI 控制端与 Pi 终端状态扩展（发布时平铺至 out/）
+├── src/            # WPF 主窗口、对话框、会话索引和桌面服务
+│   └── Terminal/   # 终端宿主、服务连接和 LegacyWT 兼容代码
+├── terminal/
+│   ├── broker/     # ConPTY 服务、屏幕解析和恢复
+│   └── web/        # WebView2 终端显示与输入
+├── bridge/         # MCP、CLI 和 Pi 状态扩展，共用逻辑在 core/ 下
+├── tests/          # 终端输入与恢复的回归测试
 ├── integrations/   # Antigravity (AGY) MCP 配置模板与多会话编排技能
-├── scripts/        # 构建重开与 Pi 一键更新引导脚本
+├── scripts/        # 构建、打包和 Pi 更新脚本
 ├── resources/      # 应用图标与 Windows 清单
 ├── PiDesk.csproj   # .NET 10 WPF 项目文件
 ├── rebuild.cmd     # 一键编译发布并重开入口
@@ -35,6 +39,10 @@ pi-desktop/
 
 新建终端由独立的 Node.js 服务托管。面板用 WebView2 和 xterm.js 显示当前终端，每个会话保留屏幕和最多 1000 行滚动记录。点窗口关闭按钮后终端继续运行，再次打开 PiDesk 即可接回。要结束全部托管终端，请选「更多操作 → 退出并关闭全部终端」。系统重启或后台进程退出后，未保存的终端内容会丢失。
 
+前台终端的输出直接转发给面板，不额外限帧。后台终端会合并短时间内的连续输出，最小化窗口后面板暂停订阅。解析线程意外退出时，服务从内存中的屏幕快照和后续输出恢复显示。
+
+升级后，正在运行的 ConPTY 会话继续由原服务托管，新会话使用新版服务。已有会话要用上新版服务的改动，可以等任务结束后重启该终端。
+
 从旧版升级时，正在运行的 Windows Terminal 窗口会按原方式接回，保留原有输入方式和字号。要切换到 ConPTY，可以新建会话，或等任务结束后右键重启对应终端。AGY 仍使用原来的 MCP 入口。
 
 点击标有「外部」的会话可查看最近对话。只读取文件末尾 4 MiB 中最多 100 条已保存的用户和助手文字。
@@ -43,6 +51,15 @@ pi-desktop/
 
 - 只有从源码目录下的 `out\PiDesk.exe` 启动时，「更多操作」才显示「编译并重开」和「导出 EXE…」。前者与根目录的 [`rebuild.cmd`](rebuild.cmd) 都调用 [`scripts/rebuild.ps1`](scripts/rebuild.ps1)。
 - 脚本会在 `obj\rebuild\` 暂存发布，成功后原子替换 `out\` 并重开新版，同时自动恢复正在运行的会话终端；构建日志位于 `%LOCALAPPDATA%\PiDesk\rebuild\build.log`。
+
+只做本地验证时，在仓库根目录运行以下命令。构建会检查终端依赖，需要安装时按 `terminal/package-lock.json` 执行 `npm ci`。
+
+```powershell
+dotnet build PiDesk.csproj -c Release --nologo
+node --test tests/critical.test.mjs
+```
+
+用 `powershell -NoProfile -File scripts/package-release.ps1 -Version 1.2.0` 在 `dist/` 生成 Windows x64 压缩包及 SHA-256 校验文件。把示例版本号换成目标版本。打包不会重启面板或上传文件。
 
 ## MCP / CLI 与 Antigravity (AGY) 集成
 

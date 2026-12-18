@@ -643,6 +643,7 @@ internal static class MigrationManager
         if (normalized.StartsWith("dist/", StringComparison.OrdinalIgnoreCase)
             || normalized.StartsWith(".codex/", StringComparison.OrdinalIgnoreCase))
             return true;
+        if (normalized.Equals("broker.sha256", StringComparison.OrdinalIgnoreCase)) return false;
         var ext = Path.GetExtension(normalized);
         return ext.Equals(".pdb", StringComparison.OrdinalIgnoreCase)
             || ext.Equals(".zip", StringComparison.OrdinalIgnoreCase)

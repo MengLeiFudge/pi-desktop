@@ -5,18 +5,13 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'">
   <title>PiDesk</title>
   <link rel="stylesheet" href="xterm.css">
-  <style>
-    body { margin: 0; background: #0c0c0c; overflow: hidden; }
-    #screen { position: absolute; inset: 0; }
-    #screen.pi-session { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); align-items: center; }
-    #screen.pi-session .xterm-screen { margin-inline: auto; }
-    .xterm .composition-view { background: #0c0c0c; color: #ccc; }
-  </style>
+  <link rel="stylesheet" href="terminal.css">
 </head>
 <body>
   <div id="screen"></div>
   <script src="xterm.js"></script>
   <script src="addon-fit.js"></script>
+  <script src="input.js"></script>
   <script src="terminal.js"></script>
 </body>
 </html>

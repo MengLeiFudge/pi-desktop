@@ -39,6 +39,6 @@ PiDesk is a **Windows multi-workspace, multi-session Pi desktop workbench**: it 
 
 Before considering changes ready:
 - `dotnet build PiDesk.csproj -c Release --nologo` (must pass with `0 warnings, 0 errors`)
-- `node --check` on `bridge/pidesk-core.mjs`, `bridge/pidesk-ctl.mjs`, `bridge/pidesk-mcp.mjs`, `bridge/pidesk-terminal-status.ts`, `scripts/pidesk-update-terminal.mjs`, `terminal/broker.mjs`, `terminal/terminal-worker.mjs`, and `terminal/terminal.js`
+- `node --check` on `bridge/pidesk-core.mjs`, `bridge/pidesk-ctl.mjs`, `bridge/pidesk-mcp.mjs`, `bridge/pidesk-terminal-status.ts`, `scripts/pidesk-update-terminal.mjs`, all scripts in `bridge/core/`, `terminal/broker/`, `terminal/web/` and `scripts/prepare-terminal.mjs`
 - `git diff --check`
 - Verify no personal local paths or secrets appear in tracked files

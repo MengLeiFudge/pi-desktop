@@ -10,7 +10,9 @@ namespace PiDesk;
 
 public partial class App : Application
 {
-    internal static readonly string Storage = Environment.GetEnvironmentVariable("PI_DESK_PREVIEW_HOME")
+    internal static readonly string? IsolatedHome = Environment.GetEnvironmentVariable("PI_DESK_HOME")
+        ?? Environment.GetEnvironmentVariable("PI_DESK_PREVIEW_HOME");
+    internal static readonly string Storage = IsolatedHome
         ?? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PiDesk");
     internal static readonly string Runtime = Storage;
     private static readonly string InstanceName = typeof(App).Assembly.GetName().Name!;
@@ -49,7 +51,7 @@ public partial class App : Application
         _ownsHostMutex = true;
 
         // WPF 默认走 D3D9 硬件渲染，在 ToDesk / 远控虚拟显卡 / 合盖无屏环境下容易整窗隐形透明；
-        // PiDesk 自身只绘制静态深色侧栏与标题栏（终端由 WindowsTerminal 独立 GPU 渲染），默认软件渲染更稳且省显存。
+        // PiDesk 自身只绘制静态深色侧栏与标题栏（终端由 WebView2 渲染），默认软件渲染更稳且省显存。
         if (!e.Args.Contains("--hardware-render", StringComparer.OrdinalIgnoreCase))
         {
             RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;

@@ -1,11 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
-using System.IO.Pipes;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
-using System.Threading.Channels;
 using System.Windows;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -15,171 +11,120 @@ namespace PiDesk;
 
 internal sealed partial class TerminalHost
 {
-    private readonly Channel<string> _commands = Channel.CreateBounded<string>(2048);
-    private NamedPipeClientStream? _pipe;
+    private readonly Dictionary<string, BrokerClient> _owners = new();
+    private readonly HashSet<BrokerClient> _clients = new();
+    private BrokerClient? _current;
     private bool _disposed;
     private TerminalView _view = null!;
-    private bool _online;
     private string? _selectedTag;
-    private Task? _sending;
     private static string ActivePath => Path.Combine(App.Storage, "active-tag");
 
     internal void AttachView(TerminalView view)
     {
         _view = view;
-        _view.Input += data => { if (_active is { Handle: 0 } active) Send(new { op = "input", tag = active.Tag, data }); };
-        _view.Resized += ResizeSelected;
-        _view.Resync += Subscribe;
-        _view.ClipboardError += message => Alert?.Invoke(message);
-        _view.ViewError += message => StartFailed?.Invoke(_active?.Key ?? "", message);
-    }
-
-    // 后台进程会跨面板更新存活，原生模块不能占用待替换的发布目录。
-    private static string PrepareBroker()
-    {
-        var source = Path.Combine(AppContext.BaseDirectory, "terminal");
-        var files = Directory.GetFiles(source, "*", SearchOption.AllDirectories);
-        Array.Sort(files, StringComparer.Ordinal);
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        foreach (var file in files)
+        view.Input += data =>
         {
-            hash.AppendData(Encoding.UTF8.GetBytes(Path.GetRelativePath(source, file)));
-            hash.AppendData(SHA256.HashData(File.ReadAllBytes(file)));
-        }
-        var target = Path.Combine(App.Storage, "broker", Convert.ToHexString(hash.GetHashAndReset()));
-        if (!Directory.Exists(target))
-        {
-            var stage = target + "." + Guid.NewGuid().ToString("N");
-            foreach (var file in files)
-            {
-                var copy = Path.Combine(stage, Path.GetRelativePath(source, file));
-                Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
-                File.Copy(file, copy);
-            }
-            Directory.Move(stage, target);
-        }
-        return Path.Combine(target, "broker.mjs");
-    }
-
-    private static async Task<(NamedPipeClientStream, StreamReader, JsonElement)> ConnectAsync()
-    {
-        Directory.CreateDirectory(App.Storage);
-        var path = Path.Combine(App.Storage, "broker.key");
-        if (!File.Exists(path))
-        {
-            var tmp = path + ".tmp";
-            File.WriteAllText(tmp, Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
-            File.Move(tmp, path);
-        }
-        var token = File.ReadAllText(path);
-        if (token.Length != 64) throw new IOException("终端服务密钥无效。");
-        var name = "PiDesk-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)))[..32];
-        var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-        try
-        {
-            try { await pipe.ConnectAsync(150); }
-            catch (TimeoutException)
-            {
-                var script = PrepareBroker();
-                if (!File.Exists(script)) throw new IOException($"未找到终端服务 {script}");
-                var start = new ProcessStartInfo(Shell.ResolveNode() ?? "node.exe")
-                {
-                    UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(script)!,
-                    ArgumentList = { script, App.Storage, name },
-                };
-                using var proc = Process.Start(start) ?? throw new IOException("无法启动终端服务。");
-                await pipe.ConnectAsync(4000);
-            }
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
-            await pipe.WriteAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { op = "hello", token }) + "\n"), timeout.Token);
-            var reader = new StreamReader(pipe, Encoding.UTF8, false, 32768, leaveOpen: true);
-            using var list = JsonDocument.Parse(await reader.ReadLineAsync(timeout.Token) ?? throw new IOException("终端服务拒绝连接。"));
-            return (pipe, reader, list.RootElement.GetProperty("items").Clone());
-        }
-        catch { pipe.Dispose(); throw; }
+            if (_active is not { Handle: 0 } active || _hostMinimized) return;
+            if (!Send(active.Tag, new { op = "input", tag = active.Tag, data }))
+                Alert?.Invoke("终端暂时无法接收输入，请检查当前输入内容。");
+        };
+        view.Resized += ResizeSelected;
+        view.Resync += Subscribe;
+        view.ClipboardError += message => Alert?.Invoke(message);
+        view.ViewError += message => StartFailed?.Invoke(_active?.Key ?? "", message);
     }
 
     public async Task<(int Count, string? ActiveKey)> ConnectAndRestoreAsync()
     {
         var legacy = ReattachDetached();
+        string? last = null;
+        try { if (File.Exists(ActivePath)) last = File.ReadAllText(ActivePath); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { TerminalWindow.Log(error.Message); }
         try
         {
-            var (pipe, reader, items) = await Task.Run(ConnectAsync);
-            if (_disposed) { pipe.Dispose(); return (0, null); }
-            _pipe = pipe;
-            string? last = null;
-            try { if (File.Exists(ActivePath)) last = File.ReadAllText(ActivePath); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            var endpoints = await Task.Run(BrokerEndpoint.Discover);
+            foreach (var endpoint in endpoints)
             {
-                TerminalWindow.Log($"未读取到上次选中的终端。{error.Message}");
-            }
-            string? selected = null;
-            foreach (var item in items.EnumerateArray())
-            {
-                var tag = item.GetProperty("tag").GetString()!;
-                var file = ReadTermStatus(tag)?.File;
-                if (!File.Exists(file)) file = item.GetProperty("sessionFile").GetString();
-                var key = file ?? item.GetProperty("key").GetString()!;
-                var window = new TerminalWindow(key, item.GetProperty("cwd").GetString()!,
-                    Enum.Parse<TerminalKind>(item.GetProperty("kind").GetString()!), file, tag, item.GetProperty("startedAt").GetDateTime())
+                var current = endpoint == endpoints[0];
+                try
                 {
-                    CreatedByMcp = item.GetProperty("createdByMcp").GetBoolean(), Ready = true,
-                };
-                if (_windows.ContainsKey(key)) window.Key = key = $"new:{tag}";
-                _windows.Add(key, window);
-                if (tag == last) selected = key;
-            }
-            _online = true;
-            _sending = Task.Run(() => WriteCommands(pipe));
-            _ = Task.Run(() => ReadEvents(reader));
-            SyncWindows();
-            return (_windows.Count, selected ?? legacy.ActiveKey ?? _windows.Keys.FirstOrDefault());
-        }
-        catch (Exception ex)
-        {
-            _pipe?.Dispose();
-            _online = false;
-            if (_disposed) return (0, null);
-            StartFailed?.Invoke("", $"无法连接后台终端。请确认已安装 Node.js，并重新打开 PiDesk。\n{ex.Message}");
-            return legacy;
-        }
-    }
-
-    private async Task WriteCommands(NamedPipeClientStream pipe)
-    {
-        try
-        {
-            await foreach (var line in _commands.Reader.ReadAllAsync())
-                await pipe.WriteAsync(Encoding.UTF8.GetBytes(line + "\n"));
-        }
-        catch (Exception error) when (error is IOException or ObjectDisposedException) { pipe.Dispose(); }
-    }
-
-    private async Task ReadEvents(StreamReader reader)
-    {
-        try
-        {
-            using (reader)
-            {
-                while (await reader.ReadLineAsync() is { } line)
-                {
-                    using var doc = JsonDocument.Parse(line);
-                    await Dispatcher.InvokeAsync(() => Dispatch(doc.RootElement, line), DispatcherPriority.Input);
+                    var client = await Task.Run(() => endpoint.ConnectAsync(current));
+                    if (client == null) continue;
+                    if (_disposed) { client.Dispose(); return (0, null); }
+                    AttachClient(client, current);
                 }
+                catch (Exception ex) { TerminalWindow.Log($"终端服务接入失败。{ex.Message}"); }
             }
+            if (_current == null) throw new IOException("当前版本的终端服务未运行，请检查 Node.js 和运行文件。");
         }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException or JsonException or OperationCanceledException)
+        catch (Exception ex) { if (!_disposed) StartFailed?.Invoke("", ex.Message); }
+        if (_disposed) return (0, null);
+        SyncWindows();
+        var selected = _windows.Values.FirstOrDefault(w => w.Tag == last)?.Key;
+        return (_windows.Count, selected ?? legacy.ActiveKey ?? _windows.Keys.FirstOrDefault());
+    }
+
+    private void AttachClient(BrokerClient client, bool current)
+    {
+        if (!current && client.Items.GetArrayLength() == 0) { client.Dispose(); return; }
+        if (current) _current = client;
+        _clients.Add(client);
+        foreach (var item in client.Items.EnumerateArray())
         {
-            TerminalWindow.Log($"终端服务断开。{ex.Message}");
-        }
-        finally
-        {
-            if (!Dispatcher.HasShutdownStarted) _ = Dispatcher.BeginInvoke(() =>
+            var tag = item.GetProperty("tag").GetString()!;
+            _owners[tag] = client;
+            var tracked = _windows.Values.Concat(_closing).FirstOrDefault(w => w.Tag == tag);
+            if (tracked != null)
             {
-                _online = false;
-                if (!_disposed) StartFailed?.Invoke(_active?.Key ?? "", "终端服务连接已断开。请重新打开 PiDesk 以接回终端。");
+                tracked.Ready = true;
+                if (_closing.Contains(tracked)) client.Send(new { op = "close", tag });
+                continue;
+            }
+            var file = ReadTermStatus(tag)?.File;
+            if (!File.Exists(file)) file = item.GetProperty("sessionFile").GetString();
+            var key = file ?? item.GetProperty("key").GetString()!;
+            if (_windows.ContainsKey(key)) key = $"new:{tag}";
+            _windows.Add(key, new TerminalWindow(key, item.GetProperty("cwd").GetString()!,
+                Enum.Parse<TerminalKind>(item.GetProperty("kind").GetString()!), file, tag, item.GetProperty("startedAt").GetDateTime())
+            {
+                CreatedByMcp = item.GetProperty("createdByMcp").GetBoolean(), Ready = true,
             });
         }
+        client.Start(Dispatcher, Dispatch, Reconnect);
+    }
+
+    private async void Reconnect(BrokerClient previous)
+    {
+        if (_disposed || !_clients.Remove(previous)) return;
+        var current = previous == _current;
+        if (current) _current = null;
+        previous.Dispose();
+        var tags = _owners.Where(pair => pair.Value == previous).Select(pair => pair.Key).ToHashSet();
+        foreach (var delay in new[] { 0, 200, 800, 2000 })
+        {
+            await Task.Delay(delay);
+            if (_disposed) return;
+            try
+            {
+                var client = await Task.Run(() => previous.Endpoint.ConnectAsync(false));
+                if (client == null) continue;
+                if (_disposed) { client.Dispose(); return; }
+                AttachClient(client, current);
+                foreach (var tag in tags.Where(tag => _owners.GetValueOrDefault(tag) == previous))
+                {
+                    _owners.Remove(tag);
+                    var missing = _windows.Values.Concat(_closing).FirstOrDefault(w => w.Tag == tag);
+                    if (missing == null) continue;
+                    missing.BrokerExited = true;
+                    if (!_closing.Remove(missing)) CloseKey(missing.Key);
+                }
+                if (_selectedTag != null && tags.Contains(_selectedTag)) Subscribe();
+                SyncWindows();
+                return;
+            }
+            catch (Exception ex) { TerminalWindow.Log($"重连终端服务失败。{ex.Message}"); }
+        }
+        if (!_disposed) Alert?.Invoke("未能重新连接终端服务。请重新打开 PiDesk，核对终端状态。");
     }
 
     private void Dispatch(JsonElement msg, string line)
@@ -209,6 +154,11 @@ internal sealed partial class TerminalHost
         }
         if (op is "exit" or "error")
         {
+            if (_owners.Remove(window.Tag, out var owner) && owner != _current && !_owners.ContainsValue(owner))
+            {
+                _clients.Remove(owner);
+                owner.Dispose();
+            }
             window.BrokerExited = true;
             var selected = _active == window;
             if (!_closing.Remove(window)) CloseKey(window.Key);
@@ -223,13 +173,7 @@ internal sealed partial class TerminalHost
         PublishState();
     }
 
-    private bool Send(object message)
-    {
-        if (!_online || _disposed) return false;
-        if (_commands.Writer.TryWrite(JsonSerializer.Serialize(message))) return true;
-        BackgroundStartFailed?.Invoke("终端服务繁忙，请稍后再试。");
-        return false;
-    }
+    private bool Send(string tag, object message) => !_disposed && _owners.TryGetValue(tag, out var client) && client.Send(message);
 
     private string OpenWindow(TerminalWindow window, bool activate = true)
     {
@@ -253,10 +197,12 @@ internal sealed partial class TerminalHost
             window.AppendCommand(command, env);
             if (window.Kind == TerminalKind.Update) env["PI_OFFLINE"] = null;
             window.WaitForCloseTag = null;
-            if (!Send(new { op = "open", tag = window.Tag, key = window.Key, cwd = window.Cwd, kind = window.Kind.ToString(),
+            if (_current == null || !_current.Send(new { op = "open", tag = window.Tag, key = window.Key, cwd = window.Cwd, kind = window.Kind.ToString(),
                 sessionFile = window.SessionFile, startedAt = window.StartedAt, createdByMcp = window.CreatedByMcp,
                 exe = command[0], args = command.Skip(1), env, cols = _view.Columns, rows = _view.Rows }))
                 throw new IOException("终端服务不可用，请重新打开 PiDesk。");
+            _owners[window.Tag] = _current;
+            if (_active == window) Subscribe();
             return true;
         }
         catch (Exception ex) when (ex is IOException or Win32Exception or InvalidOperationException)
@@ -271,16 +217,21 @@ internal sealed partial class TerminalHost
 
     private void CancelMouseGesture()
     {
-        if (_view.MouseHeld && _selectedTag != null) Send(new { op = "input", tag = _selectedTag, data = "\x1b[O" });
+        if (_view.MouseHeld && _selectedTag != null) Send(_selectedTag, new { op = "input", tag = _selectedTag, data = "\x1b[O" });
     }
 
     private void Subscribe()
     {
         var selected = !_hostMinimized && _active is { Handle: 0 } ? _active : null;
-        CancelMouseGesture();
+        if (_selectedTag != null && _selectedTag != selected?.Tag)
+        {
+            CancelMouseGesture();
+            Send(_selectedTag, new { op = "select", tag = (string?)null });
+        }
         _selectedTag = selected?.Tag;
-        _view.BeginSelection(selected?.Kind == TerminalKind.Session);
-        Send(new { op = "select", tag = selected?.Tag, generation = _view.Generation, cols = _view.Columns, rows = _view.Rows });
+        _view.BeginSelection(_selectedTag, selected?.Kind == TerminalKind.Session);
+        if (selected != null && selected.WaitForCloseTag == null)
+            Send(selected.Tag, new { op = "select", tag = selected.Tag, generation = _view.Generation, cols = _view.Columns, rows = _view.Rows });
     }
 
     public bool ActivateKey(string key)
@@ -324,7 +275,7 @@ internal sealed partial class TerminalHost
     private void ResizeSelected()
     {
         if (_active is { Handle: 0 } window && !_hostMinimized)
-            Send(new { op = "resize", tag = window.Tag, cols = _view.Columns, rows = _view.Rows });
+            Send(window.Tag, new { op = "resize", tag = window.Tag, cols = _view.Columns, rows = _view.Rows });
     }
 
     public void SetHostMinimized(bool minimized)
@@ -363,7 +314,7 @@ internal sealed partial class TerminalHost
             }
             else if (!window.Exited)
             {
-                if (!Send(new { op = "close", tag = window.Tag })) return false;
+                if (!Send(window.Tag, new { op = "close", tag = window.Tag })) return false;
                 _closing.Add(window);
             }
         }
@@ -385,7 +336,7 @@ internal sealed partial class TerminalHost
         var tag = _active?.Tag;
         var result = DetachLegacy(activeKey);
         if (!result.Success) return result;
-        if (_online)
+        if (_clients.Count > 0)
         {
             try
             {
@@ -411,10 +362,11 @@ internal sealed partial class TerminalHost
         if (_disposed) return;
         CancelMouseGesture();
         _disposed = true;
+        _statusWatcher?.Dispose();
         _legacyCloseTimer.Stop();
-        _commands.Writer.TryComplete();
-        _sending?.Wait(1000);
-        _pipe?.Dispose();
+        foreach (var client in _clients) client.Dispose();
+        _clients.Clear();
+        _owners.Clear();
         _view.DisposeView();
         PublishState(alive: false);
     }

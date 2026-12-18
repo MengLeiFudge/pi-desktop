@@ -4,6 +4,7 @@ import net from "node:net";
 import os from "node:os";
 import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
+import { ScreenRecovery } from "./recovery.mjs";
 import { Worker } from "node:worker_threads";
 
 const require = createRequire(import.meta.url);
@@ -48,7 +49,6 @@ const clients = new Set();
 const allSockets = new Set();
 const workers = [];
 const workerFailureTimes = [];
-let workerCursor = 0;
 let snapshotSeq = 0;
 let shuttingDown = false;
 let hadActivity = false;
@@ -86,6 +86,9 @@ function onWorkerMessage(message) {
       } catch {}
       break;
     }
+    case "checkpoint":
+      terminals.get(message.tag)?.recovery.commit(message);
+      break;
     case "snapshot":
       onSnapshotMessage(message);
       break;
@@ -118,11 +121,11 @@ function onWorkerExit(worker, code) {
   for (const term of terminals.values()) {
     if (term.worker !== worker) continue;
     term.worker = replacement;
-    term.workerOutstanding = 0;
+    term.workerOutstanding = term.recovery.replay(term.tag, message => postWorker(replacement, message));
     term.workerPaused = false;
-    term.workerPending = "";
-    term.workerPendingScheduled = false;
-    postWorker(replacement, { type: "create", tag: term.tag, cols: term.cols, rows: term.rows });
+    for (const client of clients) {
+      if (client.sub?.tag === term.tag) requestSnapshot(client, term, client.sub);
+    }
     if (typeof term.pty.resume === "function") {
       try {
         term.pty.resume();
@@ -142,14 +145,17 @@ function spawnWorker() {
 }
 
 const workerCount = Math.max(1, Math.min(4, (os.availableParallelism?.() ?? os.cpus().length) - 1));
-for (let i = 0; i < workerCount; i++) {
-  workers.push(spawnWorker());
-}
-
 function pickWorker() {
-  const worker = workers[workerCursor % workers.length];
-  workerCursor += 1;
-  return worker;
+  const loads = new Map(workers.map(worker => [worker, 0]));
+  for (const term of terminals.values()) loads.set(term.worker, loads.get(term.worker) + 1 + term.workerOutstanding / WORKER_DATA_BATCH);
+  const idle = workers.find(worker => loads.get(worker) === 0);
+  if (idle) return idle;
+  if (workers.length < workerCount) {
+    const worker = spawnWorker();
+    workers.push(worker);
+    return worker;
+  }
+  return workers.reduce((a, b) => loads.get(a) <= loads.get(b) ? a : b);
 }
 
 function armIdle() {
@@ -278,7 +284,7 @@ function handleHello(client, message) {
   hadActivity = true;
   armIdle();
   const items = [...terminals.values()].filter((term) => !term.exited).map((term) => ({ ...term.item }));
-  writeLine(client, { op: "list", items });
+  writeLine(client, { op: "list", protocol: 1, version: process.argv[4], items });
   return true;
 }
 
@@ -292,28 +298,35 @@ function maybePauseWorker(term) {
   }
 }
 
+function updateScreen(term, message) {
+  const checkpoint = term.recovery.record(message);
+  postWorker(term.worker, message);
+  if (checkpoint) postWorker(term.worker, { type: "checkpoint", tag: term.tag });
+}
+
 function flushWorkerPendingNow(term) {
+  if (term.workerTimer) {
+    clearTimeout(term.workerTimer);
+    term.workerTimer = null;
+  }
   if (!term.workerPending) return;
   const data = term.workerPending;
   term.workerPending = "";
   term.workerOutstanding += data.length;
-  postWorker(term.worker, { type: "data", tag: term.tag, data });
+  updateScreen(term, { type: "data", tag: term.tag, data });
   maybePauseWorker(term);
 }
 
 function queueWorkerData(term, data) {
   term.workerPending += data;
-  if (term.workerPending.length >= WORKER_DATA_BATCH) {
-    term.workerPendingScheduled = false;
+  // 前台输出以及终端查询优先送解析器，后台连续文本短暂合并，切换和改尺寸前强制排空。
+  let selected = false;
+  for (const client of clients) { if (client.sub?.tag === term.tag) { selected = true; break; } }
+  if (selected || term.workerPending.length >= WORKER_DATA_BATCH || /\x1b(?:\[[?>0-9;]*[cnt]|\])/.test(term.workerPending)) {
     flushWorkerPendingNow(term);
-    return;
+  } else if (!term.workerTimer) {
+    term.workerTimer = setTimeout(() => flushWorkerPendingNow(term), 24);
   }
-  if (term.workerPendingScheduled) return;
-  term.workerPendingScheduled = true;
-  setImmediate(() => {
-    term.workerPendingScheduled = false;
-    flushWorkerPendingNow(term);
-  });
 }
 
 function onWorkerAck(tag, bytes) {
@@ -491,7 +504,7 @@ function resizeTerminal(term, cols, rows) {
     term.pty.resize(cols, rows);
   } catch {}
   flushWorkerPendingNow(term);
-  postWorker(term.worker, { type: "resize", tag: term.tag, cols, rows });
+  updateScreen(term, { type: "resize", tag: term.tag, cols, rows });
   for (const client of clients) {
     const sub = client.sub;
     if (sub && sub.tag === term.tag) {
@@ -691,7 +704,8 @@ function handleOpen(client, message) {
     rows,
     worker: pickWorker(),
     workerPending: "",
-    workerPendingScheduled: false,
+    workerTimer: null,
+    recovery: new ScreenRecovery(cols, rows),
     workerOutstanding: 0,
     workerPaused: false,
     exited: false,

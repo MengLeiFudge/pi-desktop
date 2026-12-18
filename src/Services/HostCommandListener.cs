@@ -177,7 +177,7 @@ internal sealed class HostCommandListener : IDisposable
         }));
     }
 
-    private async void Drain()
+    private void Drain()
     {
         if (_disposed) return;
         // 处理器内回流（重入）时不重入枚举，改为标记待处理，由外层循环再跑一轮。
@@ -191,7 +191,7 @@ internal sealed class HostCommandListener : IDisposable
             do
             {
                 Interlocked.Exchange(ref _drainPending, 0);
-                await DrainOnceAsync();
+                DrainOnce();
             }
             while (!_disposed && Interlocked.CompareExchange(ref _drainPending, 0, 0) != 0);
         }
@@ -201,7 +201,7 @@ internal sealed class HostCommandListener : IDisposable
         }
     }
 
-    private async Task DrainOnceAsync()
+    private void DrainOnce()
     {
         if (_disposed || !Directory.Exists(_cmdDir)) return;
         string[] files;
@@ -229,73 +229,101 @@ internal sealed class HostCommandListener : IDisposable
                 continue;
             }
 
-            var receiptPath = Path.Combine(_receiptsDir, fileStem + ".json");
+            _ = ProcessClaimedAsync(fileStem, procPath);
+        }
+    }
+
+    // 所有回调都在 Dispatcher 上执行。只串行等待指向同一会话的请求。
+    private readonly Dictionary<string, Task> _inFlight = new(StringComparer.OrdinalIgnoreCase);
+
+    private async Task<HostCommandResult> ExecuteAsync(HostCommandRequest request)
+    {
+        var keys = new[] { request.SessionFile, request.Tag, request.Key, request.SessionId }
+            .OfType<string>().Where(value => !string.IsNullOrWhiteSpace(value)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var previous = keys.Where(_inFlight.ContainsKey).Select(key => _inFlight[key]).Distinct().ToArray();
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        foreach (var key in keys) _inFlight[key] = done.Task;
+        try
+        {
+            if (previous.Length > 0) await Task.WhenAll(previous);
+            if (_disposed || request.Expires is { } deadline && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() > deadline)
+                return new HostCommandResult { Ok = false, Action = request.Action, Error = "request_expired" };
+            return await _handler(request);
+        }
+        finally
+        {
+            foreach (var key in keys)
+                if (_inFlight.GetValueOrDefault(key) == done.Task) _inFlight.Remove(key);
+            done.SetResult();
+        }
+    }
+
+    private async Task ProcessClaimedAsync(string fileStem, string procPath)
+    {
+        var receiptPath = Path.Combine(_receiptsDir, fileStem + ".json");
+        try
+        {
+            HostCommandRequest? request;
             try
             {
-                HostCommandRequest? request;
-                try
-                {
-                    request = JsonSerializer.Deserialize<HostCommandRequest>(File.ReadAllText(procPath), JsonOptions);
-                }
-                catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
-                {
-                    WriteReceipt(receiptPath, new HostCommandResult
-                    {
-                        Id = fileStem,
-                        Ok = false,
-                        Error = $"invalid_json: {error.Message}",
-                    });
-                    continue;
-                }
-
-                if (request is null)
-                {
-                    WriteReceipt(receiptPath, new HostCommandResult
-                    {
-                        Id = fileStem,
-                        Ok = false,
-                        Error = "empty_request",
-                    });
-                    continue;
-                }
-
-                var msgId = string.IsNullOrWhiteSpace(request.Id) ? fileStem : request.Id!;
-                HostCommandResult result;
-                try
-                {
-                    result = request.Expires is { } deadline && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() > deadline
-                        ? new HostCommandResult { Ok = false, Action = request.Action, Error = "request_expired" }
-                        : await _handler(request);
-                }
-                catch (Exception error)
-                {
-                    result = new HostCommandResult
-                    {
-                        Id = msgId,
-                        Ok = false,
-                        Action = request.Action,
-                        Error = error.Message,
-                    };
-                }
-                result.Id = msgId;
-                result.Pid = Environment.ProcessId;
-                result.HandledAt = DateTime.UtcNow.ToString("O");
-                WriteReceipt(receiptPath, result);
+                request = JsonSerializer.Deserialize<HostCommandRequest>(File.ReadAllText(procPath), JsonOptions);
             }
-            finally
+            catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
             {
-                try
+                WriteReceipt(receiptPath, new HostCommandResult
                 {
-                    if (File.Exists(procPath)) File.Delete(procPath);
-                }
-                catch (IOException)
+                    Id = fileStem,
+                    Ok = false,
+                    Error = $"invalid_json: {error.Message}",
+                });
+                return;
+            }
+
+            if (request is null)
+            {
+                WriteReceipt(receiptPath, new HostCommandResult
                 {
-                    // 忽略清理失败
-                }
-                catch (UnauthorizedAccessException)
+                    Id = fileStem,
+                    Ok = false,
+                    Error = "empty_request",
+                });
+                return;
+            }
+
+            var msgId = string.IsNullOrWhiteSpace(request.Id) ? fileStem : request.Id!;
+            HostCommandResult result;
+            try
+            {
+                result = await ExecuteAsync(request);
+            }
+            catch (Exception error)
+            {
+                result = new HostCommandResult
                 {
-                    // 同上
-                }
+                    Id = msgId,
+                    Ok = false,
+                    Action = request.Action,
+                    Error = error.Message,
+                };
+            }
+            result.Id = msgId;
+            result.Pid = Environment.ProcessId;
+            result.HandledAt = DateTime.UtcNow.ToString("O");
+            WriteReceipt(receiptPath, result);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(procPath)) File.Delete(procPath);
+            }
+            catch (IOException)
+            {
+                // 忽略清理失败
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // 同上
             }
         }
     }

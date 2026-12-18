@@ -11,11 +11,15 @@ namespace PiDesk;
 
 internal class TerminalView : Grid
 {
-    private readonly WebView2 _browser = new() { DefaultBackgroundColor = System.Drawing.Color.FromArgb(12, 12, 12) };
+    private WebView2 _browser = CreateBrowser();
+    private static WebView2 CreateBrowser() => new() { DefaultBackgroundColor = System.Drawing.Color.FromArgb(12, 12, 12) };
     private bool _ready;
     private bool _disposed;
     private bool _focusRequested;
     private bool _piSession;
+    private string? _inputTag;
+    private int _inputEpoch;
+    private DateTime _lastRecovery;
     private int _fontSize = 12;
     internal int Columns { get; private set; } = 120;
     internal int Rows { get; private set; } = 36;
@@ -37,6 +41,7 @@ internal class TerminalView : Grid
     private async void InitializeBrowser(object sender, RoutedEventArgs e)
     {
         Loaded -= InitializeBrowser;
+        var browser = _browser;
         try
         {
             // 灰度抗锯齿避免深色背景上的粗体笔画出现彩色边缘。
@@ -57,18 +62,43 @@ internal class TerminalView : Grid
             core.NavigationCompleted += (_, args) => { if (!args.IsSuccess) ViewError?.Invoke($"终端页面加载失败（{args.WebErrorStatus}）。"); };
             core.NewWindowRequested += (_, args) => args.Handled = true;
             core.WebMessageReceived += Receive;
-            core.ProcessFailed += (_, args) => ViewError?.Invoke($"终端视图异常（{args.ProcessFailedKind}）。请重新打开 PiDesk。");
+            core.ProcessFailed += (_, args) =>
+            {
+                if (args.ProcessFailedKind is not (CoreWebView2ProcessFailedKind.BrowserProcessExited or
+                    CoreWebView2ProcessFailedKind.RenderProcessExited or CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)) return;
+                if (_disposed || browser != _browser) return;
+                _ready = false;
+                Dispatcher.BeginInvoke(() => RecoverBrowser(browser));
+            };
             core.Navigate(page);
         }
         catch (Exception error) { ViewError?.Invoke($"无法启动 WebView2 终端。{error.Message}"); }
     }
 
+    private void RecoverBrowser(WebView2 failed)
+    {
+        if (_disposed || failed != _browser) return;
+        if (DateTime.UtcNow - _lastRecovery < TimeSpan.FromSeconds(10))
+        {
+            ViewError?.Invoke("终端视图连续异常，请重新打开 PiDesk。后台终端仍由独立服务托管。");
+            return;
+        }
+        _lastRecovery = DateTime.UtcNow;
+        _focusRequested = IsVisible && Window.GetWindow(this)?.IsActive == true;
+        Children.Remove(failed);
+        failed.Dispose();
+        _browser = CreateBrowser();
+        Children.Add(_browser);
+        InitializeBrowser(this, new RoutedEventArgs());
+    }
+
     private async void Receive(object? sender, CoreWebView2WebMessageReceivedEventArgs args)
     {
-        if (_disposed || args.Source != "https://terminal.invalid/terminal.html") return;
+        if (_disposed || sender != _browser.CoreWebView2 || args.Source != "https://terminal.invalid/terminal.html") return;
         using var doc = JsonDocument.Parse(args.WebMessageAsJson);
         var msg = doc.RootElement;
         var op = msg.GetProperty("op").GetString();
+        if (msg.TryGetProperty("inputEpoch", out var epoch) && (epoch.GetInt32() != _inputEpoch || _inputTag == null)) return;
         if (msg.TryGetProperty("generation", out var id) && id.GetInt32() != Generation) return;
         switch (op)
         {
@@ -101,9 +131,9 @@ internal class TerminalView : Grid
                     if (op == "copy") Clipboard.SetText(msg.GetProperty("data").GetString()!);
                     else if (Clipboard.GetDataObject() is { } clipboard)
                     {
-                        var generation = Generation;
+                        var inputEpoch = _inputEpoch;
                         var data = await ReadPasteAsync(clipboard, _piSession);
-                        if (generation == Generation && !string.IsNullOrEmpty(data)) Post(new { op, generation, data });
+                        if (inputEpoch == _inputEpoch && !string.IsNullOrEmpty(data)) Post(new { op, inputEpoch, data });
                     }
                 }
                 catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or InvalidOperationException)
@@ -169,12 +199,17 @@ internal class TerminalView : Grid
         Post(new { op = "font", points = _fontSize });
     }
 
-    internal void BeginSelection(bool piSession)
+    internal void BeginSelection(string? tag, bool piSession)
     {
+        if (tag != _inputTag)
+        {
+            _inputEpoch++;
+            MouseHeld = false;
+        }
+        _inputTag = tag;
         Generation++;
-        MouseHeld = false;
         _piSession = piSession;
-        Post(new { op = "selection", generation = Generation, piSession });
+        Post(new { op = "selection", generation = Generation, inputEpoch = tag == null ? -1 : _inputEpoch, piSession });
     }
 
     internal void Display(string json)

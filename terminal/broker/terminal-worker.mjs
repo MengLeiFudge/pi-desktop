@@ -20,7 +20,7 @@ function post(message) {
   }
 }
 
-function createState(tag, cols, rows) {
+function createState(tag, cols, rows, replay) {
   const terminal = new Terminal({
     cols: cols > 0 ? cols : DEFAULT_COLS,
     rows: rows > 0 ? rows : DEFAULT_ROWS,
@@ -32,12 +32,14 @@ function createState(tag, cols, rows) {
   const serializeAddon = new SerializeAddon();
   terminal.loadAddon(serializeAddon);
   // Headless xterm answers DA/DSR/OSC queries through onData; forward those replies to the PTY.
-  const onData = terminal.onData((data) => {
+  const state = { terminal, serializeAddon, replay };
+  state.onData = terminal.onData((data) => {
+    if (state.replay) return;
     if (typeof data === "string" && data.length > 0) {
       post({ type: "reply", tag, data });
     }
   });
-  return { terminal, serializeAddon, onData };
+  return state;
 }
 
 function disposeState(state) {
@@ -109,10 +111,13 @@ function handleMessage(message) {
           disposeState(q.state);
           q.state = null;
         }
-        q.state = createState(tag, cols, rows);
+        q.state = createState(tag, cols, rows, message.replay);
       });
       break;
     }
+    case "live":
+      enqueue(tag, q => { if (q.state) q.state.replay = false; });
+      break;
     case "data": {
       if (typeof message.data !== "string" || message.data.length === 0) return;
       enqueue(tag, message.data);
@@ -128,10 +133,15 @@ function handleMessage(message) {
       });
       break;
     }
+    case "checkpoint":
     case "snapshot": {
       const id = message.id;
       enqueue(tag, (q) => {
         if (!q.state) {
+          if (message.type === "checkpoint") {
+            post({ type: "checkpoint", tag, failed: true });
+            return;
+          }
           post({ type: "snapshot", tag, id, data: "", cols: 0, rows: 0 });
           return;
         }
@@ -143,9 +153,13 @@ function handleMessage(message) {
           if (terminal._core?.coreService?.isCursorHidden) data += "\x1b[?25l";
         } catch (err) {
           post({ type: "error", tag, message: String(err?.message ?? err) });
+          if (message.type === "checkpoint") {
+            post({ type: "checkpoint", tag, failed: true, cols: terminal.cols, rows: terminal.rows });
+            return;
+          }
         }
         post({
-          type: "snapshot",
+          type: message.type,
           tag,
           id,
           data: typeof data === "string" ? data : "",

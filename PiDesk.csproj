@@ -15,15 +15,13 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
-    <Content Include="terminal\*.mjs" Link="terminal\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
-  <Target Name="PrepareTerminal" BeforeTargets="AssignTargetPaths">
-    <Exec Command="npm ci --prefix terminal --ignore-scripts --no-audit --no-fund" Condition="!Exists('terminal\node_modules\node-pty\prebuilds\win32-x64\conpty.node') Or !Exists('terminal\node_modules\@xterm\xterm\lib\xterm.js')" />
+  <Target Name="PrepareTerminal" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Command="node &quot;scripts\prepare-terminal.mjs&quot; --out &quot;$(IntermediateOutputPath)pidesk-terminal&quot;" WorkingDirectory="$(MSBuildProjectDirectory)" />
     <ItemGroup>
-      <_TerminalWeb Include="terminal\terminal.html;terminal\terminal.js;terminal\node_modules\@xterm\xterm\lib\xterm.js;terminal\node_modules\@xterm\xterm\css\xterm.css;terminal\node_modules\@xterm\addon-fit\lib\addon-fit.js" />
-      <Content Include="@(_TerminalWeb)" Link="web\%(_TerminalWeb.Filename)%(_TerminalWeb.Extension)" CopyToOutputDirectory="PreserveNewest" />
-      <Content Include="terminal\node_modules\**\*" Exclude="terminal\node_modules\**\*.pdb;terminal\node_modules\**\*.map;terminal\node_modules\node-pty\src\**;terminal\node_modules\node-pty\deps\**;terminal\node_modules\node-pty\third_party\**;terminal\node_modules\node-pty\prebuilds\win32-arm64\**;terminal\node_modules\node-pty\prebuilds\darwin*\**" CopyToOutputDirectory="PreserveNewest" />
+      <_TerminalStage Include="$(IntermediateOutputPath)pidesk-terminal\**\*" />
+      <Content Include="@(_TerminalStage)" Link="%(_TerminalStage.RecursiveDir)%(_TerminalStage.Filename)%(_TerminalStage.Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>
   </Target>
 
@@ -35,6 +33,7 @@
     <None Update="bridge\pidesk-core.mjs" Link="pidesk-core.mjs" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="bridge\pidesk-ctl.mjs" Link="pidesk-ctl.mjs" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="bridge\pidesk-mcp.mjs" Link="pidesk-mcp.mjs" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="bridge\core\*.mjs" Link="core\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="scripts\pidesk-update-terminal.mjs" Link="pidesk-update-terminal.mjs" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="scripts\pidesk-bootstrap-update.ps1" Link="pidesk-bootstrap-update.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
