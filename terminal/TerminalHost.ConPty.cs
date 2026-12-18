@@ -335,9 +335,22 @@ internal sealed partial class TerminalHost
         PublishState();
     }
 
-    public void CloseKey(string key)
+    // 关闭命令入队后，等原实例退出再向 MCP 确认，避免失败时仍写入归档。
+    public async Task<bool> CloseAndWaitAsync(string key)
     {
-        if (!_windows.TryGetValue(key, out var window)) return;
+        if (!_windows.TryGetValue(key, out var window) || !CloseKey(key)) return false;
+        var elapsed = Stopwatch.StartNew();
+        while (_closing.Contains(window) && !window.Exited)
+        {
+            if (_disposed || elapsed.Elapsed >= TimeSpan.FromSeconds(5)) return false;
+            await Task.Delay(40);
+        }
+        return !_disposed && (window.Exited || window.WaitForCloseTag != null) && !_windows.ContainsKey(key);
+    }
+
+    public bool CloseKey(string key)
+    {
+        if (!_windows.TryGetValue(key, out var window)) return false;
         if (window.WaitForCloseTag is null)
         {
             if (window.Handle != IntPtr.Zero)
@@ -350,7 +363,7 @@ internal sealed partial class TerminalHost
             }
             else if (!window.Exited)
             {
-                if (!Send(new { op = "close", tag = window.Tag })) return;
+                if (!Send(new { op = "close", tag = window.Tag })) return false;
                 _closing.Add(window);
             }
         }
@@ -363,6 +376,7 @@ internal sealed partial class TerminalHost
             _view.Visibility = Visibility.Hidden;
         }
         PublishState();
+        return true;
     }
 
     public (bool Success, string? Error, RebuildSession[] Fallback) DetachAll(string? activeKey)

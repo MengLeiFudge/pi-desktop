@@ -160,7 +160,7 @@ internal sealed record ExternalTermInfo(
 
 internal enum ExternalTakeoverResult { Clear, HasIdle, HasWorking, HasLiveWindow, UnknownError, KillFailed }
 
-internal sealed record RestartTarget(string Key, string Cwd, TerminalKind Kind, string? SessionFile, bool WasActive);
+internal sealed record RestartTarget(string Key, string Cwd, TerminalKind Kind, string? SessionFile, bool WasActive, bool CreatedByMcp);
 
 internal sealed record DetachedTerminal(
     long Hwnd, string Tag, string Key, string Cwd, TerminalKind Kind, string? SessionFile, DateTime StartedAt, bool CreatedByMcp = false);
@@ -946,10 +946,10 @@ internal sealed partial class TerminalHost : HwndHost
             .Where(w => !w.Exited && CanRestart(w.Key))
             .OrderBy(w => ReferenceEquals(_active, w) ? 1 : 0)
             .ThenBy(w => w.StartedAt)
-            .Select(w => new RestartTarget(w.Key, w.Cwd, w.Kind, w.SessionFile, ReferenceEquals(_active, w)))
+            .Select(w => new RestartTarget(w.Key, w.Cwd, w.Kind, w.SessionFile, ReferenceEquals(_active, w), w.CreatedByMcp))
             .ToList();
 
-    public bool FlushClosing()
+    private bool FlushClosing()
     {
         _closing.RemoveAll(TryCloseWindow);
         return _closing.Count == 0;
@@ -1301,6 +1301,10 @@ internal sealed partial class TerminalHost : HwndHost
 
     public string? FindKeyByTarget(string? tag, string? key, string? sessionFile)
     {
+        // 首条消息落盘前，Pi 已在终端状态中公布预分配的会话路径。
+        bool MatchesFile(TerminalWindow window) => string.IsNullOrWhiteSpace(sessionFile)
+            || string.Equals(window.SessionFile ?? ReadTermStatus(window.Tag)?.File, sessionFile, StringComparison.OrdinalIgnoreCase);
+
         // 请求携带 tag 时严格按该终端实例匹配，绝不回退到同文件的新终端实例，避免误关/误聚焦重启后的新终端。
         if (!string.IsNullOrWhiteSpace(tag))
         {
@@ -1312,16 +1316,11 @@ internal sealed partial class TerminalHost : HwndHost
                 var prefixMatches = _windows.Values.Where(w => !w.Exited && w.Tag.StartsWith(trimmedTag, StringComparison.OrdinalIgnoreCase)).ToList();
                 if (prefixMatches.Count == 1) matched = prefixMatches[0];
             }
-            if (matched is null) return null;
-            if (!string.IsNullOrWhiteSpace(sessionFile)
-                && matched.SessionFile is not null
-                && !string.Equals(matched.SessionFile, sessionFile, StringComparison.OrdinalIgnoreCase))
-                return null;
-            return matched.Key;
+            return matched is not null && MatchesFile(matched) ? matched.Key : null;
         }
 
         if (!string.IsNullOrWhiteSpace(key) && _windows.TryGetValue(key, out var byKey) && !byKey.Exited)
-            return byKey.Key;
+            return MatchesFile(byKey) ? byKey.Key : null;
 
         if (!string.IsNullOrWhiteSpace(sessionFile))
         {

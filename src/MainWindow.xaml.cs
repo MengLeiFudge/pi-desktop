@@ -2259,22 +2259,20 @@ public partial class MainWindow : Window
         try
         {
             RestartAllMenuItem.Header = "正在关闭全部终端…";
-            foreach (var target in targets)
-                Terminal.CloseKey(target.Key);
-
-            var closeWait = Stopwatch.StartNew();
-            while (IsVisible && !Terminal.FlushClosing() && closeWait.Elapsed < TimeSpan.FromSeconds(6))
-                await Task.Delay(100);
-            if (IsVisible)
-                await Task.Delay(300);
-
+            var closed = await Task.WhenAll(targets.Select(target => Terminal.CloseAndWaitAsync(target.Key)));
+            var skipped = 0;
             for (var index = 0; index < targets.Count && IsVisible; index++)
             {
                 RestartAllMenuItem.Header = $"正在重启终端 {index + 1}/{targets.Count}…";
                 var target = targets[index];
+                if (!closed[index] || Terminal.GetTag(target.Key) != null)
+                {
+                    skipped++;
+                    continue;
+                }
                 var nextKey = target.Kind == TerminalKind.Shell
                     ? Terminal.OpenShell(target.Cwd, activate: target.WasActive)
-                    : Terminal.OpenSession(target.SessionFile, target.Cwd, activate: target.WasActive);
+                    : Terminal.OpenSession(target.SessionFile, target.Cwd, activate: target.WasActive, createdByMcp: target.CreatedByMcp);
                 if (target.WasActive && nextKey.Length > 0)
                 {
                     _activeKey = nextKey;
@@ -2288,6 +2286,7 @@ public partial class MainWindow : Window
                 if (index + 1 < targets.Count)
                     await Task.Delay(200);
             }
+            if (skipped > 0 && IsVisible) MessageBox.Show(this, $"有 {skipped} 个终端未确认关闭，已跳过重启。", "重启终端");
         }
         finally
         {
@@ -2645,7 +2644,11 @@ public partial class MainWindow : Window
                 return;
             }
         }
-        Terminal.CloseKey(session.Key);
+        if (tracked && !Terminal.CloseKey(session.Key))
+        {
+            MessageBox.Show(this, "终端服务未收到关闭请求，请重新连接后再试。", "关闭失败");
+            return;
+        }
         if (string.Equals(_activeKey, session.Key, StringComparison.OrdinalIgnoreCase)
             || (session.File is not null && string.Equals(_activeFile, session.File, StringComparison.OrdinalIgnoreCase)))
         {
@@ -2991,7 +2994,7 @@ public partial class MainWindow : Window
         base.OnClosed(e);
     }
 
-    private HostCommandResult HandleHostCommand(HostCommandRequest req)
+    private async Task<HostCommandResult> HandleHostCommand(HostCommandRequest req)
     {
         var action = (req.Action ?? "").Trim().ToLowerInvariant();
         if (action == "list_state")
@@ -3186,7 +3189,8 @@ public partial class MainWindow : Window
                 };
             }
 
-            Terminal.CloseKey(foundKey);
+            if (!await Terminal.CloseAndWaitAsync(foundKey))
+                return new HostCommandResult { Ok = false, Action = action, Error = "close_not_confirmed" };
             if (string.Equals(_activeKey, foundKey, StringComparison.OrdinalIgnoreCase)
                 || (sessionFile is not null && string.Equals(_activeFile, sessionFile, StringComparison.OrdinalIgnoreCase)))
             {
@@ -3261,6 +3265,9 @@ public partial class MainWindow : Window
             }
 
             var foundKey = Terminal.FindKeyByTarget(req.Tag, req.Key, resolvedFile);
+            if (foundKey is null && (!string.IsNullOrWhiteSpace(req.Tag)
+                || (!string.IsNullOrWhiteSpace(req.Key) && !string.Equals(req.Key, resolvedFile, StringComparison.OrdinalIgnoreCase))))
+                return new HostCommandResult { Ok = false, Action = action, Error = "target_changed" };
             string? liveTag = null;
             string? liveCwd = null;
             string? liveFile = null;
@@ -3292,8 +3299,9 @@ public partial class MainWindow : Window
 
             if (archive && foundKey is not null)
             {
+                if (!await Terminal.CloseAndWaitAsync(foundKey))
+                    return new HostCommandResult { Ok = false, Action = action, Error = "close_not_confirmed" };
                 Sessions.MarkCreatedByMcp(targetFile);
-                Terminal.CloseKey(foundKey);
                 if (string.Equals(_activeKey, foundKey, StringComparison.OrdinalIgnoreCase)
                     || string.Equals(_activeFile, targetFile, StringComparison.OrdinalIgnoreCase))
                 {

@@ -109,7 +109,7 @@ internal sealed class HostCommandListener : IDisposable
     };
 
     private readonly Dispatcher _dispatcher;
-    private readonly Func<HostCommandRequest, HostCommandResult> _handler;
+    private readonly Func<HostCommandRequest, Task<HostCommandResult>> _handler;
     private readonly string _cmdDir;
     private readonly string _receiptsDir;
     private readonly DispatcherTimer _pollTimer;
@@ -120,7 +120,7 @@ internal sealed class HostCommandListener : IDisposable
     private int _writeSeq;
     private bool _disposed;
 
-    public HostCommandListener(Dispatcher dispatcher, Func<HostCommandRequest, HostCommandResult> handler)
+    public HostCommandListener(Dispatcher dispatcher, Func<HostCommandRequest, Task<HostCommandResult>> handler)
     {
         _dispatcher = dispatcher;
         _handler = handler;
@@ -177,7 +177,7 @@ internal sealed class HostCommandListener : IDisposable
         }));
     }
 
-    private void Drain()
+    private async void Drain()
     {
         if (_disposed) return;
         // 处理器内回流（重入）时不重入枚举，改为标记待处理，由外层循环再跑一轮。
@@ -191,7 +191,7 @@ internal sealed class HostCommandListener : IDisposable
             do
             {
                 Interlocked.Exchange(ref _drainPending, 0);
-                DrainOnce();
+                await DrainOnceAsync();
             }
             while (!_disposed && Interlocked.CompareExchange(ref _drainPending, 0, 0) != 0);
         }
@@ -201,7 +201,7 @@ internal sealed class HostCommandListener : IDisposable
         }
     }
 
-    private void DrainOnce()
+    private async Task DrainOnceAsync()
     {
         if (_disposed || !Directory.Exists(_cmdDir)) return;
         string[] files;
@@ -217,6 +217,7 @@ internal sealed class HostCommandListener : IDisposable
 
         foreach (var src in files)
         {
+            if (_disposed) return;
             var fileStem = Path.GetFileNameWithoutExtension(src);
             var procPath = src + $".{Environment.ProcessId}.processing";
             try
@@ -264,7 +265,7 @@ internal sealed class HostCommandListener : IDisposable
                 {
                     result = request.Expires is { } deadline && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() > deadline
                         ? new HostCommandResult { Ok = false, Action = request.Action, Error = "request_expired" }
-                        : _handler(request);
+                        : await _handler(request);
                 }
                 catch (Exception error)
                 {
