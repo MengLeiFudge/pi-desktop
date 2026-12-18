@@ -527,6 +527,12 @@ public partial class MainWindow
 
     private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.OemComma)
+        {
+            e.Handled = true;
+            if (!e.IsRepeat) OpenSettings();
+            return;
+        }
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.B)
         {
             if (Keyboard.FocusedElement is DependencyObject focused && InsideTerminal(focused)) return;

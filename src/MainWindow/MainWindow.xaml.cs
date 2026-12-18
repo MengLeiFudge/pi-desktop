@@ -85,7 +85,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         Terminal.AttachView(ConsoleView);
-        if (DesktopUpdate.SourceRoot != null) DeveloperMenuItem.Visibility = Visibility.Visible;
+        ConsoleView.SettingsRequested += OpenSettings;
         SourceInitialized += OnWindowSourceInitialized;
         DpiChanged += (_, e) => UpdateWindowInsets(e.NewDpi);
         RestoreWindow();
@@ -370,7 +370,7 @@ public partial class MainWindow : Window
 
     private async Task RestoreRebuildSessions(string path)
     {
-        CheckUpdateMenuItem.IsEnabled = RebuildMenuItem.IsEnabled = false;
+        SettingsMenuItem.IsEnabled = false;
         try
         {
             var state = DesktopRebuild.TakeSessions(path);
@@ -414,7 +414,7 @@ public partial class MainWindow : Window
         }
         finally
         {
-            CheckUpdateMenuItem.IsEnabled = RebuildMenuItem.IsEnabled = true;
+            SettingsMenuItem.IsEnabled = true;
         }
     }
 

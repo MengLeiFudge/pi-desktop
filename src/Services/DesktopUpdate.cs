@@ -12,13 +12,32 @@ namespace PiDesk;
 internal sealed record DesktopUpdate(string Current, string Tag, string Notes, bool Available, string? Digest, long Size)
 {
     private const string Repository = "MengLeiFudge/pi-desktop";
-    private const string GitHub = "https://github.com/" + Repository;
+    internal const string GitHub = "https://github.com/" + Repository;
     private static readonly HttpClient Client = new() { DefaultRequestHeaders = { { "User-Agent", "PiDesk-Updater" } } };
     private static readonly DirectoryInfo InstallDir = new(AppContext.BaseDirectory);
     internal static string? SourceRoot { get; } = InstallDir.Name.Equals("out", StringComparison.OrdinalIgnoreCase)
         && !File.Exists(Path.Combine(InstallDir.FullName, "pidesk-files.txt"))
         && InstallDir.Parent is { } source && File.Exists(Path.Combine(source.FullName, "PiDesk.csproj"))
         && File.Exists(Path.Combine(source.FullName, "scripts", "rebuild.ps1")) ? source.FullName : null;
+
+    internal static string BuildLabel
+    {
+        get
+        {
+            var assembly = typeof(DesktopUpdate).Assembly;
+            if (SourceRoot == null) return $"发布版  v{assembly.GetName().Version!.ToString(3)}";
+            return Revision == "HEAD" ? "源码版" : $"源码版  {Revision[..7]}";
+        }
+    }
+
+    private static string Revision
+    {
+        get
+        {
+            var revision = typeof(DesktopUpdate).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+').Last();
+            return revision != null && Regex.IsMatch(revision, "^[a-f0-9]{40}$") ? revision : "HEAD";
+        }
+    }
 
     internal static async Task<DesktopUpdate> CheckAsync(CancellationToken token)
     {
@@ -33,8 +52,7 @@ internal sealed record DesktopUpdate(string Current, string Tag, string Notes, b
         if (string.IsNullOrWhiteSpace(notes)) notes = "此版本未提供更新说明。";
         if (SourceRoot != null)
         {
-            var revision = typeof(DesktopUpdate).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+').Last();
-            var commit = revision != null && Regex.IsMatch(revision, "^[a-f0-9]{40}$") ? revision : "HEAD";
+            var commit = Revision;
             var current = await GitAsync(token, "describe", "--tags", "--always", "--match", "v[0-9]*", commit);
             var merged = await GitAsync(token, "tag", "--merged", commit, "--list", tag);
             return new(current, tag, notes, merged != tag, null, 0);

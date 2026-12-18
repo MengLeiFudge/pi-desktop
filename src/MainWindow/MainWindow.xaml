@@ -356,17 +356,11 @@
                 Click="OnDropdownButtonClick" ToolTip="更多操作">
           <Button.ContextMenu>
             <ContextMenu>
-              <MenuItem Header="设置…" Click="OnSettings" />
-              <MenuItem x:Name="CheckUpdateMenuItem" Header="检查更新…" Click="OnCheckUpdate" />
               <MenuItem Header="更新 Pi" Click="OnUpdatePi" />
+              <MenuItem x:Name="SettingsMenuItem" Header="设置…" Click="OnSettings" InputGestureText="Ctrl+," />
               <Separator />
-              <MenuItem x:Name="ImportConfigMenuItem" Header="导入配置…" Click="OnImportConfig" />
-              <MenuItem x:Name="ExportConfigMenuItem" Header="导出配置…" Click="OnExportConfig" />
-              <MenuItem Header="批量归档/删除会话…" Click="OnPruneClick" />
+              <MenuItem Header="批量管理会话…" Click="OnPruneClick" />
               <MenuItem x:Name="RestartAllMenuItem" Header="重启全部终端" Click="OnRestartAllTerminals" />
-              <MenuItem x:Name="DeveloperMenuItem" Visibility="Collapsed" Header="开发者工具">
-                <MenuItem x:Name="RebuildMenuItem" Header="编译并重开" Click="OnRebuildClick" />
-              </MenuItem>
               <Separator />
               <MenuItem Header="退出并关闭全部终端" Click="OnExitAndCloseAll" />
             </ContextMenu>

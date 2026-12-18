@@ -28,6 +28,7 @@ internal class TerminalView : Grid
     internal event Action<string>? Input;
     internal event Action? Resized;
     internal event Action? Resync;
+    internal event Action? SettingsRequested;
     internal event Action<string>? ViewError;
     internal event Action<string>? ClipboardError;
     internal int TerminalPoints => _fontSize;
@@ -123,6 +124,7 @@ internal class TerminalView : Grid
                 if (op == "mouse") MouseHeld = msg.GetProperty("held").GetBoolean();
                 Input?.Invoke(msg.GetProperty("data").GetString()!);
                 break;
+            case "settings": _ = Dispatcher.BeginInvoke(() => SettingsRequested?.Invoke()); break;
             case "resync": Resync?.Invoke(); break;
             case "copy":
             case "paste":

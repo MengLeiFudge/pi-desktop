@@ -11,7 +11,9 @@ function bindTerminalInput(term, host, screenElement, zoom) {
     const key = event.key.toLowerCase();
     const piPaste = key === 'v' && piSession && event.altKey && !event.ctrlKey;
     if (!piPaste && (!event.ctrlKey || event.altKey)) return true;
-    if (key === 'v') {
+    if (key === ',' && !event.shiftKey && !event.metaKey && !event.isComposing) {
+      if (!event.repeat) host.postMessage({ op: 'settings' });
+    } else if (key === 'v') {
       host.postMessage({ op: 'paste', inputEpoch });
     } else if (key === 'c' && term.hasSelection()) {
       host.postMessage({ op: 'copy', data: term.getSelection() });

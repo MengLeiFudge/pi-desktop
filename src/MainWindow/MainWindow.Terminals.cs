@@ -44,16 +44,11 @@ public partial class MainWindow
         }
 
         var busy = targets.Count(target => Terminal.IsWorking(target.Key));
-        if (busy > 0)
-        {
-            var answer = MessageBox.Show(
-                this,
-                $"有 {busy} 个终端正在干活，重启会打断它们。已经落盘的消息不会丢，正在生成的那条会丢。\n\n继续？",
-                "重启终端",
-                MessageBoxButton.OKCancel,
-                MessageBoxImage.Warning);
-            if (answer != MessageBoxResult.OK) return;
-        }
+        var prompt = busy > 0
+            ? $"有 {busy} 个终端正在工作，重启会中断正在生成的内容。\n\n重启全部 {targets.Count} 个终端？"
+            : $"重启全部 {targets.Count} 个终端？";
+        if (MessageBox.Show(this, prompt, "重启全部终端", MessageBoxButton.OKCancel,
+            MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
 
         RestartAllMenuItem.IsEnabled = false;
         try
