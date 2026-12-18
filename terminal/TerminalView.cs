@@ -20,6 +20,7 @@ internal class TerminalView : Grid
     internal int Columns { get; private set; } = 120;
     internal int Rows { get; private set; } = 36;
     internal int Generation { get; private set; }
+    internal bool MouseHeld { get; private set; }
     internal event Action<string>? Input;
     internal event Action? Resized;
     internal event Action? Resync;
@@ -87,7 +88,11 @@ internal class TerminalView : Grid
             case "font":
                 _fontSize = msg.GetProperty("points").GetInt32();
                 break;
-            case "input": Input?.Invoke(msg.GetProperty("data").GetString()!); break;
+            case "mouse":
+            case "input":
+                if (op == "mouse") MouseHeld = msg.GetProperty("held").GetBoolean();
+                Input?.Invoke(msg.GetProperty("data").GetString()!);
+                break;
             case "resync": Resync?.Invoke(); break;
             case "copy":
             case "paste":
@@ -167,6 +172,7 @@ internal class TerminalView : Grid
     internal void BeginSelection(bool piSession)
     {
         Generation++;
+        MouseHeld = false;
         _piSession = piSession;
         Post(new { op = "selection", generation = Generation, piSession });
     }

@@ -20,6 +20,7 @@ internal sealed partial class TerminalHost
     private bool _disposed;
     private TerminalView _view = null!;
     private bool _online;
+    private string? _selectedTag;
     private Task? _sending;
     private static string ActivePath => Path.Combine(App.Storage, "active-tag");
 
@@ -268,9 +269,16 @@ internal sealed partial class TerminalHost
         }
     }
 
+    private void CancelMouseGesture()
+    {
+        if (_view.MouseHeld && _selectedTag != null) Send(new { op = "input", tag = _selectedTag, data = "\x1b[O" });
+    }
+
     private void Subscribe()
     {
         var selected = !_hostMinimized && _active is { Handle: 0 } ? _active : null;
+        CancelMouseGesture();
+        _selectedTag = selected?.Tag;
         _view.BeginSelection(selected?.Kind == TerminalKind.Session);
         Send(new { op = "select", tag = selected?.Tag, generation = _view.Generation, cols = _view.Columns, rows = _view.Rows });
     }
@@ -387,6 +395,7 @@ internal sealed partial class TerminalHost
     private void Disconnect()
     {
         if (_disposed) return;
+        CancelMouseGesture();
         _disposed = true;
         _legacyCloseTimer.Stop();
         _commands.Writer.TryComplete();

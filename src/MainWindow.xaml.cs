@@ -2919,7 +2919,7 @@ public partial class MainWindow : Window
         var element = source;
         while (element is not null)
         {
-            if (element is TerminalHost) return true;
+            if (element is TerminalHost or TerminalView) return true;
             element = GetParentSafe(element);
         }
         return false;
