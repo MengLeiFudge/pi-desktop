@@ -129,7 +129,19 @@ function handleMessage(message) {
       if (!cols || !rows) return;
       enqueue(tag, (q) => {
         if (!q.state) return;
-        q.state.terminal.resize(cols, rows);
+        const { terminal } = q.state;
+        const shrinking = cols < terminal.cols;
+        terminal.resize(cols, rows);
+        // xterm 6 缩窄时只裁剪普通缓冲区。序列化器按备用缓冲区的实际行长读取，
+        // 隐藏的旧列会在回放时多换一行，导致后续内容和光标错位。
+        if (shrinking) {
+          const alt = terminal._core.buffers.alt;
+          const blank = alt.getNullCell();
+          for (let i = 0; i < alt.lines.length; i++) {
+            const line = alt.lines.get(i);
+            if (line.length > terminal.cols) line.resize(terminal.cols, blank);
+          }
+        }
       });
       break;
     }

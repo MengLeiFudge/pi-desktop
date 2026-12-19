@@ -508,8 +508,13 @@ function resizeTerminal(term, cols, rows) {
   for (const client of clients) {
     const sub = client.sub;
     if (sub && sub.tag === term.tag) {
-      sub.cols = cols;
-      sub.rows = rows;
+      // 旧快照和积压输出属于旧网格，不能用新尺寸合并发送。
+      if (sub.phase === "pending" || sub.pending.length) {
+        requestSnapshot(client, term, sub);
+      } else {
+        sub.cols = cols;
+        sub.rows = rows;
+      }
     }
   }
 }
