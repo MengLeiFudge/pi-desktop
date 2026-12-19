@@ -62,6 +62,7 @@ try {
         "pidesk-mcp.mjs",
         "pidesk-ctl.mjs",
         "web\input.js",
+        "web\links.js",
         "web\terminal.js",
         "web\terminal.css",
         "terminal\node_modules\node-pty\prebuilds\win32-x64\conpty\conpty.dll",

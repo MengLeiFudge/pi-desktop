@@ -30,7 +30,7 @@ internal sealed partial class TerminalHost
         };
         view.Resized += ResizeSelected;
         view.Resync += Subscribe;
-        view.ClipboardError += message => Alert?.Invoke(message);
+        view.ActionError += message => Alert?.Invoke(message);
         view.ViewError += message => StartFailed?.Invoke(_active?.Key ?? "", message);
     }
 
