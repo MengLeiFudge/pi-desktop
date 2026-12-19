@@ -33,11 +33,11 @@ function bindTerminalInput(term, host, screenElement, zoom) {
     const rect = grid.getBoundingClientRect();
     const col = Math.min(term.cols, Math.max(1, 1 + Math.floor((event.clientX - rect.left) * term.cols / rect.width)));
     const row = Math.min(term.rows, Math.max(1, 1 + Math.floor((event.clientY - rect.top) * term.rows / rect.height)));
-    return { col, row, inside: event.clientX >= rect.left && event.clientX < rect.right && event.clientY >= rect.top && event.clientY < rect.bottom };
+    return `${col};${row}`;
   }
-  function reportMouse(event, cell, button, release = false) {
+  function reportMouse(event, button, release = false) {
     const modifiers = (event.shiftKey ? 4 : 0) | (event.altKey ? 8 : 0) | (event.ctrlKey ? 16 : 0);
-    return `\x1b[<${button | modifiers};${cell.col};${cell.row}${release ? 'm' : 'M'}`;
+    return `\x1b[<${button | modifiers};${mouseCell(event)}${release ? 'm' : 'M'}`;
   }
   function consume(event) {
     event.preventDefault();
@@ -47,11 +47,6 @@ function bindTerminalInput(term, host, screenElement, zoom) {
   const buttonCodes = [0, 1, 2, 128, 129];
   let capturedPointer = null;
   let lastMotion = '';
-  let pressedLink;
-  function clearLink() {
-    pressedLink = undefined;
-    if (grid.style) grid.style.cursor = '';
-  }
   function resetPointer() {
     const id = capturedPointer;
     capturedPointer = null;
@@ -59,7 +54,6 @@ function bindTerminalInput(term, host, screenElement, zoom) {
     if (id !== null && screenElement.hasPointerCapture(id)) screenElement.releasePointerCapture(id);
   }
   function cancelGesture() {
-    clearLink();
     if (capturedPointer !== null && piMouseActive()) host.postMessage({ op: 'mouse', inputEpoch, data: '\x1b[O', held: false });
     resetPointer();
   }
@@ -67,14 +61,7 @@ function bindTerminalInput(term, host, screenElement, zoom) {
     if (!piMouseActive() || event.pointerType !== 'mouse') return;
     consume(event);
     // 同时按多个键时，浏览器把后续的按下和松开编码在 pointermove.button 中。
-    const cell = mouseCell(event);
     const changed = event.button;
-    const plain = event.isTrusted && !event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey;
-    if (pressedLink && (!plain || !cell.inside || cell.col !== pressedLink.col || cell.row !== pressedLink.row || changed > 0)) clearLink();
-    if (event.type === 'pointerdown' && changed === 0 && plain && cell.inside && event.buttons === 1) {
-      const url = piLinkAt(term, cell.col - 1, cell.row - 1);
-      if (url) pressedLink = { ...cell, url };
-    }
     let data;
     if (changed >= 0) {
       if (!buttonMasks[changed]) return;
@@ -85,30 +72,23 @@ function bindTerminalInput(term, host, screenElement, zoom) {
         capturedPointer = event.pointerId;
       }
       if (event.pointerId !== capturedPointer) return;
-      data = reportMouse(event, cell, buttonCodes[changed], release);
+      data = reportMouse(event, buttonCodes[changed], release);
       lastMotion = '';
     } else {
       if (event.buttons && event.pointerId !== capturedPointer) return;
       const held = buttonMasks.findIndex(bit => event.buttons & bit);
-      data = reportMouse(event, cell, 32 | (buttonCodes[held] ?? 3));
+      data = reportMouse(event, 32 | (buttonCodes[held] ?? 3));
       if (data === lastMotion) return;
       lastMotion = data;
-      if (!event.buttons) grid.style.cursor = cell.inside && piLinkAt(term, cell.col - 1, cell.row - 1) ? 'pointer' : '';
     }
     host.postMessage({ op: 'mouse', inputEpoch, data, held: !!event.buttons });
-    if (!event.buttons && capturedPointer !== null) {
-      if (changed === 0 && pressedLink && pressedLink.url === piLinkAt(term, cell.col - 1, cell.row - 1)) {
-        host.postMessage({ op: 'openLink', inputEpoch, generation, url: pressedLink.url });
-      }
-      pressedLink = undefined;
-      resetPointer();
-    }
+    if (!event.buttons && capturedPointer !== null) resetPointer();
   }
   for (const type of ['pointerdown', 'pointermove', 'pointerup']) screenElement.addEventListener(type, forwardPointer, true);
   for (const type of ['pointercancel', 'lostpointercapture']) {
     screenElement.addEventListener(type, event => { if (event.pointerId === capturedPointer) cancelGesture(); });
   }
-  screenElement.addEventListener('pointerleave', () => { lastMotion = ''; clearLink(); });
+  screenElement.addEventListener('pointerleave', () => { lastMotion = ''; });
   window.addEventListener('blur', cancelGesture);
   for (const type of ['contextmenu', 'auxclick', 'mousedown', 'mouseup', 'mousemove']) {
     screenElement.addEventListener(type, event => { if (piMouseActive()) consume(event); }, true);
@@ -130,18 +110,13 @@ function bindTerminalInput(term, host, screenElement, zoom) {
       return;
     }
     consume(event);
-    clearLink();
-    lastMotion = '';
     let dx, dy;
     [dx, wheelX] = wheelSteps(event.deltaX, wheelX, event.deltaMode);
     [dy, wheelY] = wheelSteps(event.deltaY, wheelY, event.deltaMode);
-    if (!dx && !dy) return;
-    const cell = mouseCell(event);
-    if (dy) term.input(reportMouse(event, cell, dy < 0 ? 64 : 65).repeat(Math.abs(dy)));
-    if (dx) term.input(reportMouse(event, cell, dx < 0 ? 66 : 67).repeat(Math.abs(dx)));
+    if (dy) term.input(reportMouse(event, dy < 0 ? 64 : 65).repeat(Math.abs(dy)));
+    if (dx) term.input(reportMouse(event, dx < 0 ? 66 : 67).repeat(Math.abs(dx)));
   }, { capture: true, passive: false });
   return selection => {
-    clearLink();
     if (inputEpoch === selection.inputEpoch) return;
     resetPointer();
     inputEpoch = selection.inputEpoch;

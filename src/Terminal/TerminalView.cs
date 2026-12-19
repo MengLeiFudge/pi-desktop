@@ -30,7 +30,7 @@ internal class TerminalView : Grid
     internal event Action? Resync;
     internal event Action? SettingsRequested;
     internal event Action<string>? ViewError;
-    internal event Action<string>? ActionError;
+    internal event Action<string>? ClipboardError;
     internal int TerminalPoints => _fontSize;
 
     public TerminalView()
@@ -124,9 +124,6 @@ internal class TerminalView : Grid
                 if (op == "mouse") MouseHeld = msg.GetProperty("held").GetBoolean();
                 Input?.Invoke(msg.GetProperty("data").GetString()!);
                 break;
-            case "openLink":
-                if (_piSession && msg.TryGetProperty("url", out var url)) OpenLink(url.GetString());
-                break;
             case "settings": _ = Dispatcher.BeginInvoke(() => SettingsRequested?.Invoke()); break;
             case "resync": Resync?.Invoke(); break;
             case "copy":
@@ -143,23 +140,9 @@ internal class TerminalView : Grid
                 }
                 catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or InvalidOperationException)
                 {
-                    ActionError?.Invoke($"剪贴板操作失败。{error.Message}");
+                    ClipboardError?.Invoke($"剪贴板操作失败。{error.Message}");
                 }
                 break;
-        }
-    }
-
-    private void OpenLink(string? address)
-    {
-        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http")
-            || uri.Host.Length == 0 || uri.UserInfo.Length != 0) return;
-        try
-        {
-            using var browser = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
-        }
-        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            ActionError?.Invoke($"无法打开网页。{error.Message}");
         }
     }
 

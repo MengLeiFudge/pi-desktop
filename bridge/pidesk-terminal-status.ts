@@ -1,5 +1,6 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { dirname, join } from "node:path";
+import { Marked, getCapabilities } from "@earendil-works/pi-tui";
 import type { ExtensionAPI, ExtensionContext, ImageContent, TextContent } from "@earendil-works/pi-coding-agent";
 
 type MessageContent = string | Array<TextContent | ImageContent>;
@@ -20,10 +21,47 @@ interface InboxMessage {
   sessionName?: string;
 }
 
+const markdown = new Marked();
+
+// 只扩展链接的可见文字。目标、换行、点击和打开方式全部由 Pi 处理。
+function showLinkTargets(source: string): string {
+  if (!source.includes("[") || !getCapabilities().hyperlinks) return source;
+  let result = "";
+  let cursor = 0;
+  let search = 0;
+  markdown.walkTokens(markdown.lexer(source), token => {
+    if (token.type !== "link" && token.type !== "code" && token.type !== "codespan" && token.type !== "image") return;
+    const start = source.indexOf(token.raw, search);
+    if (start < 0) return;
+    search = start + token.raw.length;
+    if (token.type !== "link" || !token.raw.startsWith("[") || !token.href || token.text === token.href) return;
+    const end = start + token.text.length + 1;
+    if (source[end] !== "]") return;
+    // Windows 路径中的单个反斜杠（如 \.codex）会被 Markdown 当作转义符吃掉。
+    const destination = token.raw.slice(token.text.length + 2);
+    const local = /^\(\s*(?:<([a-z]:\\[^>]+)>|([a-z]:\\\S+))\s*\)$/i.exec(destination);
+    const href = local ? (local[1] ?? local[2]).replaceAll("\\\\", "\\") : token.href;
+    const label = href.replace(/[\\`*_[\]<>~|]/g, "\\$&");
+    result += source.slice(cursor, end) + ` (${label})`;
+    cursor = end;
+    if (local && href !== token.href) {
+      result += `](<${href.replaceAll("\\", "\\\\")}>)`;
+      cursor = search;
+    } else if (destination === "[]" || !destination) {
+      // [标题] 和 [标题][] 需要保留原来的引用键。
+      result += `][${token.text}]`;
+      cursor = search;
+    }
+  });
+  return result + source.slice(cursor);
+}
+
 export default function (pi: ExtensionAPI) {
   const tag = process.env.PI_DESK_WINDOW_TOKEN;
   const local = process.env.LOCALAPPDATA;
   if (!tag || !/^[a-f0-9]{32}$/.test(tag) || !local) return;
+
+  pi.registerMarkdownTransformer?.(showLinkTargets, { messageTypes: ["assistant", "assistant-thinking"] });
 
   const runtimeDir = process.env.PI_DESK_HOME || process.env.PI_DESK_PREVIEW_HOME || join(local, "PiDesk");
   const termsDir = join(runtimeDir, "terms");

@@ -111,6 +111,7 @@ internal sealed class TerminalWindow
             var extension = Path.Combine(AppContext.BaseDirectory, "pidesk-terminal-status.ts");
             if (!File.Exists(extension)) throw new FileNotFoundException("缺少 PiDesk 会话状态扩展，请重新发布应用。", extension);
             environment["PI_DESK"] = "1";
+            environment["PI_HYPERLINKS"] = "1";
             // 保留模型目录的在线刷新，只跳过 Pi 启动时的版本检查。
             environment["PI_SKIP_VERSION_CHECK"] = "1";
             environment["PI_DESK_WINDOW_TOKEN"] = Tag;
