@@ -176,8 +176,8 @@ const TOOLS = [
         },
         mode: {
           type: "string",
-          enum: ["followUp", "steer", "idle"],
-          description: "Delivery mode: followUp (default, queued after current turn), steer (inject immediately), or idle (fail if busy).",
+          enum: ["steer", "idle"],
+          description: "Delivery mode: steer (default, inject immediately) or idle (fail if busy).",
         },
         expandPromptTemplates: {
           type: "boolean",
@@ -330,7 +330,7 @@ async function callTool(name, args = {}) {
       });
     case "send_message":
       return await sendMessage(args.target, args.message, {
-        mode: args.mode || "followUp",
+        mode: args.mode || "steer",
         expandPromptTemplates: args.expandPromptTemplates !== false,
       });
     case "read_session":

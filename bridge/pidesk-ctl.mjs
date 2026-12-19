@@ -74,7 +74,7 @@ function usage() {
   node pidesk-ctl.mjs models [target] [--json]
   node pidesk-ctl.mjs open [--cwd <dir>] [--session <id|file>] [--name <title>] [--thinking <level>] [--activate[=true|false]] [--json]
   node pidesk-ctl.mjs configure <target> [--model <provider/id>] [--thinking <level>] [--name <title>] [--json]
-  node pidesk-ctl.mjs send <target> <message> [--mode followUp|steer|idle] [--no-expand] [--timeout ms] [--json]
+  node pidesk-ctl.mjs send <target> <message> [--mode steer|idle] [--no-expand] [--timeout ms] [--json]
   node pidesk-ctl.mjs read <target> [--turns N] [--max-chars N] [--json]
   node pidesk-ctl.mjs wait <target> [--after-seq N] [--timeout ms] [--turns N] [--json]
   node pidesk-ctl.mjs wait-many <target[@afterSeq]> [<target[@afterSeq]> ...] [--mode all|any] [--timeout ms] [--turns N] [--json]
@@ -172,7 +172,7 @@ async function main() {
       process.exit(1);
     }
     const result = await sendMessage(positional[0], positional.slice(1).join(" "), {
-      mode: flags.mode || "followUp",
+      mode: flags.mode || "steer",
       expandPromptTemplates: !flags["no-expand"],
       timeoutMs: flags.timeout ? Number(flags.timeout) : 8000,
     });

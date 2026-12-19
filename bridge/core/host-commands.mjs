@@ -215,10 +215,10 @@ export async function configureSession(target, { model, thinkingLevel, sessionNa
 export async function sendMessage(
   target,
   message,
-  { mode = "followUp", expandPromptTemplates = true, timeoutMs = 8000 } = {},
+  { mode = "steer", expandPromptTemplates = true, timeoutMs = 8000 } = {},
 ) {
-  if (!["followUp", "steer", "idle"].includes(mode)) {
-    throw new Error(`Invalid mode "${mode}". Expected followUp, steer, or idle.`);
+  if (!["steer", "idle"].includes(mode)) {
+    throw new Error(`Invalid mode "${mode}". Expected steer or idle.`);
   }
   const session = resolveSession(target);
   const baseTurnSeq = Number.isInteger(session.turnSeq) ? session.turnSeq : 0;
@@ -227,7 +227,7 @@ export async function sendMessage(
     {
       action: "send",
       content: message,
-      deliverAs: mode === "steer" ? "steer" : "followUp",
+      deliverAs: "steer",
       expandPromptTemplates,
       onlyIfIdle: mode === "idle",
     },

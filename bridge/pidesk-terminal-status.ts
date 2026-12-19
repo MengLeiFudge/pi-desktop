@@ -13,7 +13,7 @@ interface InboxMessage {
   expires?: number;
   file?: string;
   content?: MessageContent;
-  deliverAs?: "followUp" | "steer";
+  deliverAs?: "steer";
   expandPromptTemplates?: boolean;
   onlyIfIdle?: boolean;
   model?: string;
@@ -435,7 +435,7 @@ export default function (pi: ExtensionAPI) {
               continue;
             }
 
-            const deliverAs = payload.deliverAs === "steer" ? "steer" : "followUp";
+            const deliverAs = "steer";
             const expandPromptTemplates = payload.expandPromptTemplates ?? true;
             const wasWorking = workingSince !== null;
 
