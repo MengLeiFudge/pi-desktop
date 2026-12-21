@@ -110,8 +110,7 @@
     <TranslateTransform x:Key="CountNudge" Y="-1" />
 
     <DataTemplate DataType="{x:Type local:WorkspaceRowVm}">
-      <Border BorderThickness="0" AllowDrop="True" DataContextChanged="OnWorkspaceRowChanged"
-              DragOver="OnWorkspaceDragOver" DragLeave="OnWorkspaceDragLeave" Drop="OnWorkspaceDrop">
+      <Border Background="Transparent">
         <Border x:Name="WsRow" Height="32" Margin="0,4,0,2" CornerRadius="6" Background="Transparent"
                 Cursor="Hand" ToolTip="{Binding ToolTip}" ContextMenu="{StaticResource WorkspaceContextMenu}"
                 PreviewMouseLeftButtonDown="OnWorkspaceMouseDown" MouseMove="OnWorkspaceMouseMove"
@@ -479,6 +478,8 @@
         </StackPanel>
 
         <local:VirtualizedSidebarList x:Name="WorkspaceList" Margin="8,0,0,8"
+                                      AllowDrop="True" PreviewDragOver="OnWorkspaceDragOver"
+                                      PreviewDragLeave="OnWorkspaceDragLeave" PreviewDrop="OnWorkspaceDrop"
                                       ScrollViewer.CanContentScroll="True"
                                       ScrollViewer.VerticalScrollBarVisibility="Auto"
                                       ScrollViewer.HorizontalScrollBarVisibility="Disabled"

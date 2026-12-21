@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.Win32;
@@ -24,71 +25,109 @@ public partial class MainWindow
 
     private void OnWorkspaceMouseDown(object sender, MouseButtonEventArgs e)
     {
-        if (_showArchived || InsideButton(e.OriginalSource)) return;
-        _dragStart = e.GetPosition(this);
+        if (InsideButton(e.OriginalSource)) return;
+        if (sender is UIElement row && row.CaptureMouse()) _dragStart = e.GetPosition(this);
     }
 
     private void OnWorkspaceMouseMove(object sender, MouseEventArgs e)
     {
-        if (e.LeftButton != MouseButtonState.Pressed || _dragStart is null || _isDragging) return;
-        if (InsideButton(e.OriginalSource)) return;
-        if (sender is not FrameworkElement { DataContext: WorkspaceRowVm workspace }) return;
+        if (_showArchived || e.LeftButton != MouseButtonState.Pressed || _dragStart is null || _isDragging) return;
+        if (sender is not FrameworkElement { IsMouseCaptured: true, DataContext: WorkspaceRowVm workspace } row) return;
 
         var delta = e.GetPosition(this) - _dragStart.Value;
         if (Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance * 1.5) return;
 
         _dragStart = null;
+        row.ReleaseMouseCapture();
         _isDragging = true;
         try
         {
-            DragDrop.DoDragDrop((DependencyObject)sender, new DataObject(DataFormats.UnicodeText, workspace.Cwd), DragDropEffects.Move);
+            DragDrop.DoDragDrop(row, new DataObject("PiDesk.Workspace", workspace.Cwd), DragDropEffects.Move);
         }
         finally
         {
+            ClearWorkspaceMarker();
             _isDragging = false;
             RefreshUi(force: true);
         }
     }
 
-    private void OnWorkspaceDragOver(object sender, DragEventArgs e)
+    private sealed class WorkspaceMarker(UIElement row, bool after, Pen pen) : Adorner(row)
     {
-        if (_showArchived || sender is not Border border || border.DataContext is not WorkspaceRowVm target) return;
-        if (!e.Data.GetDataPresent(DataFormats.UnicodeText)) return;
-        var fromCwd = e.Data.GetData(DataFormats.UnicodeText) as string;
-        if (string.IsNullOrEmpty(fromCwd) || string.Equals(fromCwd, target.Cwd, StringComparison.OrdinalIgnoreCase))
+        public bool After => after;
+
+        protected override void OnRender(DrawingContext drawingContext)
         {
-            border.BorderThickness = new Thickness(0);
+            var y = after ? ActualHeight - 1 : 1;
+            drawingContext.DrawLine(pen, new Point(0, y), new Point(ActualWidth, y));
+        }
+    }
+
+    private WorkspaceMarker? _workspaceMarker;
+
+    private void ClearWorkspaceMarker()
+    {
+        if (_workspaceMarker is null) return;
+        AdornerLayer.GetAdornerLayer(_workspaceMarker.AdornedElement)?.Remove(_workspaceMarker);
+        _workspaceMarker = null;
+    }
+
+    private static string? WorkspaceOf(object item) => item switch
+    {
+        WorkspaceRowVm workspace => workspace.Cwd,
+        SessionVm { IsUtility: false } session => session.Cwd,
+        LoadMoreRowVm more => more.WorkspaceCwd,
+        _ => null,
+    };
+
+    private void OnWorkspaceDragOver(object sender, DragEventArgs e) => UpdateWorkspaceDrop(e, false);
+
+    private void OnWorkspaceDragLeave(object sender, DragEventArgs e) => ClearWorkspaceMarker();
+
+    private void OnWorkspaceDrop(object sender, DragEventArgs e) => UpdateWorkspaceDrop(e, true);
+
+    private void UpdateWorkspaceDrop(DragEventArgs e, bool drop)
+    {
+        e.Handled = true;
+        e.Effects = DragDropEffects.None;
+        if (!_isDragging || _showArchived || e.Data.GetData("PiDesk.Workspace") is not string source
+            || WorkspaceList.InputHitTest(e.GetPosition(WorkspaceList)) is not DependencyObject hit
+            || ItemsControl.ContainerFromElement(WorkspaceList, hit) is not FrameworkElement container
+            || WorkspaceOf(container.DataContext) is not string target
+            || string.Equals(target, source, StringComparison.OrdinalIgnoreCase))
+        {
+            ClearWorkspaceMarker();
+            return;
+        }
+
+        // 标题、会话和“更多历史”在虚拟列表里是平级行，插入线只能画在整组外侧。
+        var generator = WorkspaceList.ItemContainerGenerator;
+        var index = generator.IndexFromContainer(container);
+        var first = index;
+        var last = index;
+        bool SameGroup(int i) => string.Equals(WorkspaceOf(WorkspaceList.Items[i]), target, StringComparison.OrdinalIgnoreCase);
+        while (first > 0 && SameGroup(first - 1)) first--;
+        while (last + 1 < WorkspaceList.Items.Count && SameGroup(last + 1)) last++;
+        var top = generator.ContainerFromIndex(first) as FrameworkElement;
+        var bottom = generator.ContainerFromIndex(last) as FrameworkElement;
+        var after = top is null || (bottom is not null && e.GetPosition(top).Y > bottom.ActualHeight - e.GetPosition(bottom).Y);
+        var edge = after ? bottom : top;
+        if (edge is null || AdornerLayer.GetAdornerLayer(edge) is not { } layer)
+        {
+            ClearWorkspaceMarker();
             return;
         }
         e.Effects = DragDropEffects.Move;
-        e.Handled = true;
-        var pos = e.GetPosition(border);
-        var after = pos.Y > border.ActualHeight / 2;
-        border.BorderBrush = (Brush)FindResource("Accent");
-        border.BorderThickness = after ? new Thickness(0, 0, 0, 2) : new Thickness(0, 2, 0, 0);
-    }
-
-    private void OnWorkspaceRowChanged(object sender, DependencyPropertyChangedEventArgs e)
-    {
-        if (sender is Border border) border.ClearValue(Border.BorderThicknessProperty);
-    }
-
-    private void OnWorkspaceDragLeave(object sender, DragEventArgs e)
-    {
-        if (sender is Border border) border.BorderThickness = new Thickness(0);
-    }
-
-    private void OnWorkspaceDrop(object sender, DragEventArgs e)
-    {
-        if (_showArchived || sender is not Border border || border.DataContext is not WorkspaceRowVm target) return;
-        var pos = e.GetPosition(border);
-        var after = pos.Y > border.ActualHeight / 2;
-        border.BorderThickness = new Thickness(0);
-        if (!e.Data.GetDataPresent(DataFormats.UnicodeText)) return;
-        var fromCwd = e.Data.GetData(DataFormats.UnicodeText) as string;
-        if (string.IsNullOrEmpty(fromCwd)) return;
-        e.Handled = true;
-        MoveWorkspace(fromCwd, target.Cwd, after);
+        if (drop)
+        {
+            ClearWorkspaceMarker();
+            MoveWorkspace(source, target, after);
+            return;
+        }
+        if (_workspaceMarker?.AdornedElement == edge && _workspaceMarker.After == after) return;
+        ClearWorkspaceMarker();
+        _workspaceMarker = new WorkspaceMarker(edge, after, new Pen((Brush)FindResource("Accent"), 2)) { IsHitTestVisible = false };
+        layer.Add(_workspaceMarker);
     }
 
     private void MoveWorkspace(string fromCwd, string toCwd, bool after)
@@ -99,9 +138,9 @@ public partial class MainWindow
         if (from < 0) return;
         order.RemoveAt(from);
         var to = order.FindIndex(c => string.Equals(c, toCwd, StringComparison.OrdinalIgnoreCase));
-        if (to < 0) to = order.Count - 1;
+        if (to < 0) return;
         if (after) to += 1;
-        to = Math.Clamp(to, 0, order.Count);
+        if (to == from) return;
         order.Insert(to, fromCwd);
         _workOrder = order;
         _hasCustomWorkOrder = true;
@@ -110,8 +149,10 @@ public partial class MainWindow
 
     private void OnWorkspaceClick(object sender, MouseButtonEventArgs e)
     {
+        if (_dragStart is null || sender is not UIElement { IsMouseCaptured: true } row) return;
         _dragStart = null;
-        if (InsideButton(e.OriginalSource)) return;
+        row.ReleaseMouseCapture();
+        if (!row.IsMouseOver || InsideButton(e.OriginalSource)) return;
         if (sender is not FrameworkElement { DataContext: WorkspaceRowVm workspace }) return;
         if (!_showArchived && Filter.Text.Trim().Length > 0) return;
         if (!_showArchived) _activeCwd = workspace.Cwd;
