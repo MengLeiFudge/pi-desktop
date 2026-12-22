@@ -31,13 +31,21 @@ for (const final of ['c', 'n', 't']) {
 }
 // 只把窗口的实际尺寸通知宿主。回放旧帧时临时使用的网格不能反向改变 ConPTY。
 let viewport;
+let pendingSelection = false;
 function fitViewport() {
+  if (!screenElement.clientWidth || !screenElement.clientHeight) return;
   const size = fit.proposeDimensions();
   if (!size || !Number.isFinite(size.cols) || !Number.isFinite(size.rows)) return;
-  if (viewport?.cols === size.cols && viewport.rows === size.rows) return;
+  if (!pendingSelection && viewport?.cols === size.cols && viewport.rows === size.rows) return;
   viewport = size;
   if (!writing) resizeGrid(viewport);
-  host.postMessage({ op: 'size', ...size });
+  if (pendingSelection) {
+    pendingSelection = false;
+    host.postMessage({ op: 'snapshot', generation: selectionGeneration, ...size });
+    waitForSnapshot();
+  } else {
+    host.postMessage({ op: 'size', generation: selectionGeneration, ...size });
+  }
 }
 function resizeGrid(size) {
   if (!size?.cols || !size.rows || (size.cols === term.cols && size.rows === term.rows)) return;
@@ -72,7 +80,12 @@ function waitForSnapshot(delay = recoveryDelay) {
   clearTimeout(snapshotTimer);
   if (inputEpoch < 0) return;
   snapshotTimer = setTimeout(() => {
-    host.postMessage({ op: 'retrySnapshot', generation: selectionGeneration });
+    if (pendingSelection) {
+      fitViewport();
+      if (!pendingSelection) return;
+    } else {
+      host.postMessage({ op: 'retrySnapshot', generation: selectionGeneration });
+    }
     waitForSnapshot(Math.min(delay * 2, 30000));
   }, delay);
 }
@@ -108,12 +121,14 @@ host.addEventListener('message', ({ data: msg }) => {
   if (msg.op === 'selection') {
     inputEpoch = msg.inputEpoch;
     selectionGeneration = msg.generation;
-    waitForSnapshot();
+    clearTimeout(snapshotTimer);
+    pendingSelection = inputEpoch >= 0;
     if (writing && inputEpoch >= 0) writeTimer ??= setTimeout(checkWrite, recoveryDelay);
     selectInput(msg);
     screenElement.classList.toggle('pi-session', msg.piSession);
     term.options.overviewRuler = msg.piSession ? { width: 1 } : {};
     fitViewport();
+    if (pendingSelection) waitForSnapshot();
     return;
   }
   if (msg.op === 'focus') return term.focus();

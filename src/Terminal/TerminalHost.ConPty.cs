@@ -30,7 +30,7 @@ internal sealed partial class TerminalHost
         };
         view.Resized += ResizeSelected;
         view.Resync += Subscribe;
-        view.RetrySnapshot += RequestSelectedSnapshot;
+        view.SnapshotRequested += RequestSelectedSnapshot;
         view.ClipboardError += message => Alert?.Invoke(message);
         view.ViewError += message => StartFailed?.Invoke(_active?.Key ?? "", message);
     }
@@ -230,8 +230,8 @@ internal sealed partial class TerminalHost
             Send(_selectedTag, new { op = "select", tag = (string?)null });
         }
         _selectedTag = selected?.Tag;
+        // 等页面应用字体和会话布局后再订阅，避免用启动占位尺寸缩放已有终端。
         _view.BeginSelection(_selectedTag, selected?.Kind == TerminalKind.Session);
-        RequestSelectedSnapshot();
     }
 
     private void RequestSelectedSnapshot()

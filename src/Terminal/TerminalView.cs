@@ -28,7 +28,7 @@ internal class TerminalView : Grid
     internal event Action<string>? Input;
     internal event Action? Resized;
     internal event Action? Resync;
-    internal event Action? RetrySnapshot;
+    internal event Action? SnapshotRequested;
     internal event Action? SettingsRequested;
     internal event Action<string>? ViewError;
     internal event Action<string>? ClipboardError;
@@ -106,6 +106,7 @@ internal class TerminalView : Grid
         {
             case "ready":
             case "size":
+            case "snapshot":
                 Columns = Math.Clamp(msg.GetProperty("cols").GetInt32(), 2, 1000);
                 Rows = Math.Clamp(msg.GetProperty("rows").GetInt32(), 1, 1000);
                 if (op == "ready")
@@ -115,6 +116,7 @@ internal class TerminalView : Grid
                     Resync?.Invoke();
                     if (_focusRequested) FocusInput();
                 }
+                else if (_ready && op == "snapshot") SnapshotRequested?.Invoke();
                 else if (_ready) Resized?.Invoke();
                 break;
             case "font":
@@ -129,7 +131,7 @@ internal class TerminalView : Grid
             case "resync": Resync?.Invoke(); break;
             case "retrySnapshot" when _ready && _inputTag != null:
                 TerminalWindow.Log($"终端快照等待超时，重试订阅 generation={Generation}");
-                RetrySnapshot?.Invoke();
+                SnapshotRequested?.Invoke();
                 break;
             case "writeStalled" when _ready && _inputTag != null:
                 TerminalWindow.Log($"终端画面写入未完成，重建视图 generation={Generation}");
