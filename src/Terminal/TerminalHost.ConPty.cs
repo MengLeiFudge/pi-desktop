@@ -30,6 +30,7 @@ internal sealed partial class TerminalHost
         };
         view.Resized += ResizeSelected;
         view.Resync += Subscribe;
+        view.RetrySnapshot += RequestSelectedSnapshot;
         view.ClipboardError += message => Alert?.Invoke(message);
         view.ViewError += message => StartFailed?.Invoke(_active?.Key ?? "", message);
     }
@@ -230,8 +231,14 @@ internal sealed partial class TerminalHost
         }
         _selectedTag = selected?.Tag;
         _view.BeginSelection(_selectedTag, selected?.Kind == TerminalKind.Session);
-        if (selected != null && selected.WaitForCloseTag == null)
-            Send(selected.Tag, new { op = "select", tag = selected.Tag, generation = _view.Generation, cols = _view.Columns, rows = _view.Rows });
+        RequestSelectedSnapshot();
+    }
+
+    private void RequestSelectedSnapshot()
+    {
+        if (_disposed || _hostMinimized || _active is not { Handle: 0, WaitForCloseTag: null } selected || selected.Tag != _selectedTag) return;
+        if (!Send(selected.Tag, new { op = "select", tag = selected.Tag, generation = _view.Generation, cols = _view.Columns, rows = _view.Rows }))
+            TerminalWindow.Log($"终端订阅未入队 generation={_view.Generation}");
     }
 
     public bool ActivateKey(string key)

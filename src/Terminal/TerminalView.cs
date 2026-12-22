@@ -28,6 +28,7 @@ internal class TerminalView : Grid
     internal event Action<string>? Input;
     internal event Action? Resized;
     internal event Action? Resync;
+    internal event Action? RetrySnapshot;
     internal event Action? SettingsRequested;
     internal event Action<string>? ViewError;
     internal event Action<string>? ClipboardError;
@@ -126,6 +127,16 @@ internal class TerminalView : Grid
                 break;
             case "settings": _ = Dispatcher.BeginInvoke(() => SettingsRequested?.Invoke()); break;
             case "resync": Resync?.Invoke(); break;
+            case "retrySnapshot" when _ready && _inputTag != null:
+                TerminalWindow.Log($"终端快照等待超时，重试订阅 generation={Generation}");
+                RetrySnapshot?.Invoke();
+                break;
+            case "writeStalled" when _ready && _inputTag != null:
+                TerminalWindow.Log($"终端画面写入未完成，重建视图 generation={Generation}");
+                var browser = _browser;
+                _ready = false;
+                _ = Dispatcher.BeginInvoke(() => RecoverBrowser(browser));
+                break;
             case "copy":
             case "paste":
                 try

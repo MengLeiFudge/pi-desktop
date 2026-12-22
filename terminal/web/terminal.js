@@ -62,15 +62,42 @@ function zoom(value) {
 const selectInput = bindTerminalInput(term, host, screenElement, zoom);
 new ResizeObserver(fitViewport).observe(screenElement);
 
+// 只在等待快照或写入回调时检查进度。空闲终端没有输出也不需要重绘。
+const recoveryDelay = 3000;
+let snapshotTimer;
+let writeTimer;
+let writeStarted = 0;
+let selectionGeneration = -1;
+function waitForSnapshot(delay = recoveryDelay) {
+  clearTimeout(snapshotTimer);
+  if (inputEpoch < 0) return;
+  snapshotTimer = setTimeout(() => {
+    host.postMessage({ op: 'retrySnapshot', generation: selectionGeneration });
+    waitForSnapshot(Math.min(delay * 2, 30000));
+  }, delay);
+}
+function checkWrite() {
+  writeTimer = undefined;
+  if (!writing) return;
+  const remaining = recoveryDelay - (performance.now() - writeStarted);
+  if (remaining > 0) {
+    writeTimer = setTimeout(checkWrite, remaining);
+  } else if (inputEpoch >= 0) {
+    host.postMessage({ op: 'writeStalled', generation: selectionGeneration });
+  }
+}
+
 // 顺序写入完整的 VT 流。切换时等上一次 write 结束后再 reset，旧数据不会落入新标签。
 function render() {
   if (writing || !frames.length) return;
   const frame = frames.shift();
   backlog -= frame.data.length;
+  writing = true;
+  writeStarted = performance.now();
+  writeTimer ??= setTimeout(checkWrite, recoveryDelay);
   if (frame.reset) term.reset();
   // 增量与快照都按产生时的行列数解析，避免在一笔 VT 写入中途改变换行位置。
   resizeGrid(frame);
-  writing = true;
   term.write(frame.data, () => {
     writing = false;
     if (!frames.length) resizeGrid(viewport);
@@ -80,6 +107,9 @@ function render() {
 host.addEventListener('message', ({ data: msg }) => {
   if (msg.op === 'selection') {
     inputEpoch = msg.inputEpoch;
+    selectionGeneration = msg.generation;
+    waitForSnapshot();
+    if (writing && inputEpoch >= 0) writeTimer ??= setTimeout(checkWrite, recoveryDelay);
     selectInput(msg);
     screenElement.classList.toggle('pi-session', msg.piSession);
     term.options.overviewRuler = msg.piSession ? { width: 1 } : {};
@@ -91,6 +121,7 @@ host.addEventListener('message', ({ data: msg }) => {
   if (msg.op === 'paste' && msg.inputEpoch === inputEpoch) return term.paste(msg.data);
   if (msg.op !== 'output') return;
   if (msg.reset) {
+    if (msg.generation === selectionGeneration) clearTimeout(snapshotTimer);
     generation = msg.generation;
     frames = [];
     backlog = 0;
@@ -100,6 +131,7 @@ host.addEventListener('message', ({ data: msg }) => {
   if (!msg.reset && backlog > 1024 * 1024) {
     stalled = true;
     frames = [];
+    waitForSnapshot();
     host.postMessage({ op: 'resync', generation });
     return;
   }
