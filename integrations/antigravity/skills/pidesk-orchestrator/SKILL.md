@@ -10,6 +10,7 @@ AGY acts as high-level architect, parallel dispatcher, and final reviewer: **pro
 
 ## Hard Guardrails (Non-Negotiable)
 
+- **Never use `followUp` delivery mode**: `followUp` is permanently removed and forbidden. `send_message` only supports `mode: "steer"` (default, immediate injection) and `mode: "idle"` (fail if busy). Never queue `followUp` messages.
 - **Never switch any Pi model without explicit user instruction**: Do NOT call `configure_session` to change a Pi session's model unless the user explicitly asks to switch models.
 - **Never `abort_session` or intervene on 503 / 429 / rate-limit / upstream server errors**: Leave Pi alone and let Pi's own backoff/retry plugin handle transient API or server errors automatically.
 - **Never close, abort, or archive user-created sessions (or another conversation's sessions)**: You may ONLY call `close_session` / `archive_session` on sessions that **this conversation itself created** via `open_session(cwd=...)` and tracked in its own `pi-binding.md`. PiDesk host also hard-blocks MCP from closing or archiving user-created sessions (`createdByMcp: false`).
@@ -65,35 +66,32 @@ Combine **outer parallelism** (AGY fanning out across 1..N Pi main sessions) wit
 
 Never block the conversation waiting for Pi to finish. Always decouple dispatch from waiting:
 
-1. Call `send_message` with `mode: "steer"` by default so Pi immediately absorbs new requirements or course corrections in the active turn (use `"followUp"` ONLY when the next task strictly depends on the current turn's completed output; use `abort_session` only when cancelling the current work outright). For parallel workstreams, call `send_message` across all target sessions in the same turn.
+1. Call `send_message` with `mode: "steer"` (default; `followUp` is removed and permanently forbidden; use `"idle"` only when you want delivery to fail if the session is busy, and `abort_session` only when cancelling the current work outright). For parallel workstreams, call `send_message` across all target sessions in the same turn.
 2. Read `baseTurnSeq` and `waitCommand` from each response.
 3. Launch zero-token `fs.watch` waiter(s) in the background via `run_command` (`WaitMsBeforeAsync: 500`, `NotificationTimeoutSeconds: 1800`, `IsDaemon: false`):
    - **Per-session reactive wakeup (preferred for independent streams so you can review each as soon as it finishes)**: launch one background `wait` per active session using the `waitCommand` returned by `send_message`:
      `node "<PIDESK_DIR>\out\pidesk-ctl.mjs" wait <sessionId-or-tag> --after-seq <baseTurnSeq> --json`
    - **Batch barrier wait (optional when all streams must finish before integration)**:
      `node "<PIDESK_DIR>\out\pidesk-ctl.mjs" wait-many <tag1@seq1> <tag2@seq2> ... --mode all --json` (or `--mode any` to wake on first completion).
-4. **Mandatory Dynamic Watchdog & Active Stop-Loss (HARD CAP `≤ 10 min / 600s`)**:
-   - Choose the check-in interval **dynamically** based on task phase and expected speed, **strictly capped at `≤ 10 min (600s)`** (never 20 min / 1200s): e.g. `60–180s` during fast screening, risky changes, or right after steering; up to `600s` max during steady long runs.
-   - Whenever dispatching task(s) that may run longer than ~2–3 minutes, ALWAYS pair the background `wait` task(s) with **ONE shared** one-shot check-in timer via `schedule(DurationSeconds=..., TimerCondition=<waitTaskId-or-'any'>, Prompt=...)` (for a single `wait` task, bind `TimerCondition=<waitTaskId>` so it auto-cancels when done; for multiple parallel `wait` tasks, cancel/re-arm cleanly as tasks settle instead of spawning N duplicate timers).
-   - **Core Purpose of Check-Ins (Fastest, Best Execution — NOT Just Error Watching)**: On each timer wakeup, call `read_session(target, turns=1, tailMessages=6, maxChars=800, includeToolCalls=true)` on each still-running session and actively evaluate: **(1) Is the output heading in the right direction? (2) Is there a faster or better approach than what the session is currently doing? (3) Do actual intermediate numbers, iteration counts, and wall time justify continuing?** NEVER treat "no errors" as healthy.
+4. **Zero-Token Wait by Default — Watchdog ONLY for Course Correction**:
+   - **Core principle**: The sole purpose of a watchdog check-in is **course correction**. For clear-scope work (normal coding, bug-audit, scoped refactor, review, build/test), do NOT schedule periodic check-ins — rely SOLELY on zero-token `fs.watch` background `wait` / `wait-many`.
+   - **When a watchdog IS warranted**: Only on long-running tasks with genuine drift risk (open-ended exploration, blind parameter sweeps, heavy multi-seed optimization) or when the user explicitly requests monitoring. Pair with ONE shared one-shot `schedule` timer (capped at `≤ 10 min / 600s`).
    - **Hard Boundary — NEVER Touch Model or Abort on API/Server/Rate-Limit Errors**:
-     - **NEVER** switch a Pi session's model without explicit user instruction (pricing differs drastically across models).
-     - **NEVER** call `abort_session` or intervene when Pi encounters API/server errors (`503`, `429`, rate limits, temporary service unavailability, etc.). Pi already has its own backoff/retry plugin — leave it running to retry on its own.
-     - AGY's watchdog responsibility is strictly **output direction, finding faster/better solutions, compute/token efficiency, and code quality** — **NOT** server/API availability. Service/account issues are the user's responsibility.
-   - **Immediate Live Steering & Stop-Loss**: The moment you spot a wrong direction, a clearly faster/better approach, wasted compute (e.g. continuing multi-seed/heavy sweeps on candidates already slower than baseline on 1–2 seeds), cross-session scope collision, or repeated code/build/test failures (`>= 2` retries) — **IMMEDIATELY** call `send_message(..., mode="steer")` to redirect onto the faster/better path (or `abort_session` if the approach itself must be scrapped), and tighten the check-in interval to **`60–180s`** until verified resolved. Never wait for a suboptimal run to finish before intervening.
-   - **If confirmed making real progress on track** (or simply waiting on API backoff/retry): adjust the next interval dynamically by phase, **never exceeding `10 min (600s)`**.
+     - **NEVER** switch a Pi session's model without explicit user instruction.
+     - **NEVER** call `abort_session` or intervene when Pi encounters API/server errors (`503`, `429`, rate limits, temporary service unavailability, etc.). Leave it running to retry on its own.
+   - **Respect Manual User Takeover**: If the user manually messaged or paused the Pi session, DO NOT resume, steer, or close it; leave it untouched for the user.
 5. Immediately reply to the user confirming the dispatch (topology: parallel vs. serial, each session's workstream/scope, and step) so the user can keep chatting with AGY without interrupting Pi.
 
 ## 4. Reactive Wakeup, Independent Review & Full-Auto Loop
 
 When a background `wait` (or `wait-many`) command finishes and wakes AGY up:
 
-1. Inspect the `wait` JSON output (`reason`, `turnSeq`, `model`, `lastAssistantText`, `git`) and call `read_session` if more context is needed.
-2. Verify against the **actual workspace state** (`git diff`, recent commits, build/test output) rather than trusting Pi's self-summary alone.
+1. Inspect the `wait` JSON output (`reason`, `turnSeq`, `model`, `lastAssistantText`, `git`) and call `read_session` if more context is needed. On `timeout` or `session_exited`, immediately inspect the actual workspace changes and last saved turns, then either take over directly to finish or resume/re-dispatch the remaining scope — never abandon the task on a timeout (only stop and report for plugin/tool/launch infrastructure failures).
+2. **Mandatory Parent Review Gate**: A child/worker completion report never closes the task on its own. Always verify against the **actual workspace state** (`git diff`, recent commits, build/test output) rather than trusting Pi's self-summary alone; the workstream is done only after parent review passes.
 3. Evaluate against the agreed plan and acceptance criteria:
    - **If defects found**:
-     - If rework rounds for this workstream `< 2`: send concrete, file/line-referenced fix instructions back to that **same** Pi session via `send_message`, re-run background `wait`, and yield.
-     - If rework rounds reach `2` or a requirement ambiguity emerges: pause and escalate to the user with the concrete diff and blockers.
+     - If rework rounds for this workstream `< 2`: send concrete, file/line-referenced fix instructions back to that **same** Pi session via `send_message`, re-run background `wait`, and yield (or fix directly if faster).
+     - If rework rounds reach `2` or a requirement ambiguity emerges: take over directly if clear, or escalate to the user with the concrete diff and blockers.
    - **If workstream passes**:
      - Update `pi-binding.md` roster status.
      - **Immediate cleanup or reuse**: If this worker session is finished and will NOT be reused for a downstream step, call `close_session(target, archive=true)` right away instead of leaving an idle terminal sitting in the sidebar. If a downstream step belongs to the same workstream, reuse this same live session directly.
