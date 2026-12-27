@@ -4,14 +4,14 @@ import { logPath, runtimeDir } from "./config.mjs";
 
 let legacyProcCache = { ts: 0, list: [], ttlMs: 0 };
 
-export function queryLegacyPiProcesses() {
+function queryNodeProcesses(startedAfter = 0) {
   const now = Date.now();
-  if (now - legacyProcCache.ts < legacyProcCache.ttlMs) return legacyProcCache.list;
+  if ((startedAfter > now || startedAfter <= legacyProcCache.ts) && now - legacyProcCache.ts < legacyProcCache.ttlMs) return legacyProcCache.list;
   try {
     const psScript =
       "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | " +
-      "Where-Object { $_.CommandLine -match 'pidesk-terminal-status' -and $_.CommandLine -match 'cli\\.js' } | " +
-      "Select-Object ProcessId, ParentProcessId, @{N='CreationTime';E={$_.CreationDate.ToString('o')}}, CommandLine | " +
+      "Select-Object ProcessId, @{N='CreationTime';E={$_.CreationDate.ToString('o')}}, " +
+      "@{N='PiCommand';E={if ($_.CommandLine -match 'pidesk-terminal-status' -and $_.CommandLine -match 'cli\\.js') { $_.CommandLine } else { '' }}} | " +
       "ConvertTo-Json -Compress";
     const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", psScript], {
       encoding: "utf8",
@@ -27,6 +27,14 @@ export function queryLegacyPiProcesses() {
     legacyProcCache = { ts: Date.now(), list: [], ttlMs: 5000 };
     return [];
   }
+}
+
+// 与 TerminalStatus.IsVerifiedPiNodeProcess 保持一致。新启动的 Pi 不能沿用启动前的进程快照。
+export function matchesPiProcess(data, mtimeMs) {
+  const expected = Number.isSafeInteger(data.procStartMs) ? data.procStartMs : null;
+  const proc = queryNodeProcesses(expected ?? 0).find(p => p.ProcessId === data.pid);
+  const start = Date.parse(proc?.CreationTime);
+  return Number.isFinite(start) && (expected === null ? start <= mtimeMs : Math.abs(start - expected) <= 5000);
 }
 
 let logEntriesCache = { mtimeMs: null, size: null, entries: [] };
@@ -68,7 +76,7 @@ export function parseLogEntries() {
 
 // 仅在 state.json / wt.json 未覆盖到存活进程时，按日志与终端记录补出 legacy WT 会话。
 export function applyLegacyProcessFallback({ byTag, termRecords, knownPids }) {
-  const legacyProcs = queryLegacyPiProcesses().filter((p) => !knownPids.has(p.ProcessId));
+  const legacyProcs = queryNodeProcesses().filter((p) => typeof p.PiCommand === "string" && p.PiCommand && !knownPids.has(p.ProcessId));
   if (legacyProcs.length === 0) return;
 
   const logEntries = parseLogEntries();
@@ -83,7 +91,7 @@ export function applyLegacyProcessFallback({ byTag, termRecords, knownPids }) {
   const usedTags = new Set(byTag.keys());
   const unmatchedProcs = [];
   for (const proc of legacyProcs) {
-    const m = String(proc.CommandLine || "").match(/--session\s+"?([^"]+\.jsonl)"?/i);
+    const m = proc.PiCommand.match(/--session\s+"?([^"]+\.jsonl)"?/i);
     const cliSession = m ? m[1] : null;
     let matchedTag = null;
     if (cliSession) {

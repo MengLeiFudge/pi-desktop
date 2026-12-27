@@ -146,7 +146,7 @@ export async function openSession({
     const cfg = await configureSession(receipt.tag, { sessionName, thinkingLevel });
     configureReceipt = cfg.receipt;
   }
-  // 刚打开的终端来自宿主 state.json / wt.json，legacy 进程扫描只会白白启动 PowerShell CIM。
+  // 新终端已有宿主记录，无需通过旧版 WT 日志回推。
   const live = collectLiveSessions({ includeLegacy: false }).find(
     (s) => s.tag && s.tag.toLowerCase() === receipt.tag.toLowerCase(),
   );

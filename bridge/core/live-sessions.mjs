@@ -2,7 +2,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { runtimeDir, statePath, termsDir } from "./config.mjs";
 import { formatDuration, isPidAlive, readJsonSafe } from "./fs-utils.mjs";
-import { applyLegacyProcessFallback } from "./legacy-wt.mjs";
+import { applyLegacyProcessFallback, matchesPiProcess } from "./legacy-wt.mjs";
 import { readSessionMeta, readSessionNames } from "./session-meta.mjs";
 
 const wtRecordCache = new Map();
@@ -86,7 +86,7 @@ export function collectLiveSessions({ includeLegacy = true } = {}) {
       if (includeLegacy) termRecords.set(tag, { tag, ...data, mtimeMs });
 
       const hasPid = Number.isInteger(data.pid);
-      if (hasPid && data.alive !== false && isPidAlive(data.pid)) {
+      if (hasPid && data.alive !== false && isPidAlive(data.pid) && matchesPiProcess(data, mtimeMs)) {
         const existing = byTag.get(tag) || {
           tag,
           key: data.file || null,

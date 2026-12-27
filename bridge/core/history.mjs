@@ -189,7 +189,7 @@ export function resolveSession(target, { includeClosed = false } = {}) {
   const q = target.trim();
   const ql = q.toLowerCase();
 
-  // 快速路径：先在不启动 PowerShell CIM 且不全盘扫历史会话的前提下按活终端精确匹配（< 10 ms）。
+  // 先按已验证的活终端精确匹配，跳过旧版 WT 日志回推及历史会话扫描。
   const fastLive = collectLiveSessions({ includeLegacy: false });
   const exactTag = fastLive.find(s => s.tag?.toLowerCase() === ql);
   if (exactTag) return exactTag;
