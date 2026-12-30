@@ -34,6 +34,7 @@ PiDesk is a **Windows multi-workspace, multi-session Pi desktop workbench**: it 
 5. **Repository Hygiene & Runtime Safety**
    - Never commit personal paths, usernames, tokens, or API keys.
    - Configuration exports must contain no absolute filesystem paths or hardcoded usernames. Check all archive entry names and contents after substitution, including scripts and the manifest.
+   - Distribute customized Pi plugins through the owner's scoped npm packages, as with pi-collab. Verify publication before switching exports. Never substitute the upstream package for a local fork.
    - During development/verification, **never kill or restart a running `PiDesk.exe`** and **never run `rebuild.ps1` / `rebuild.cmd` automatically** unless the user explicitly asks to restart.
 
 ## Standard Verification Checklist
