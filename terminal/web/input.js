@@ -35,9 +35,9 @@ function bindTerminalInput(term, host, screenElement, zoom) {
     const row = Math.min(term.rows, Math.max(1, 1 + Math.floor((event.clientY - rect.top) * term.rows / rect.height)));
     return `${col};${row}`;
   }
-  function reportMouse(event, button, release = false) {
+  function reportMouse(event, button, release = false, cell = mouseCell(event)) {
     const modifiers = (event.shiftKey ? 4 : 0) | (event.altKey ? 8 : 0) | (event.ctrlKey ? 16 : 0);
-    return `\x1b[<${button | modifiers};${mouseCell(event)}${release ? 'm' : 'M'}`;
+    return `\x1b[<${button | modifiers};${cell}${release ? 'm' : 'M'}`;
   }
   function consume(event) {
     event.preventDefault();
@@ -45,11 +45,14 @@ function bindTerminalInput(term, host, screenElement, zoom) {
   }
   const buttonMasks = [1, 4, 2, 8, 16];
   const buttonCodes = [0, 1, 2, 128, 129];
+  const dragThresholdPx = 4;
+  let pendingClick = null;
   let capturedPointer = null;
   let lastMotion = '';
   function resetPointer() {
     const id = capturedPointer;
     capturedPointer = null;
+    pendingClick = null;
     lastMotion = '';
     if (id !== null && screenElement.hasPointerCapture(id)) screenElement.releasePointerCapture(id);
   }
@@ -62,6 +65,16 @@ function bindTerminalInput(term, host, screenElement, zoom) {
     consume(event);
     // 同时按多个键时，浏览器把后续的按下和松开编码在 pointermove.button 中。
     const changed = event.button;
+    let cell = mouseCell(event);
+    // Pi 收到一次按住左键的移动就会取消点击。跨格且位移足够时才开始拖选。
+    if (pendingClick && event.pointerId === capturedPointer) {
+      const { x, y, cell: startCell } = pendingClick;
+      if (cell === startCell || Math.hypot(event.clientX - x, event.clientY - y) < dragThresholdPx) {
+        if (changed < 0 && event.buttons === 1) return;
+        if (changed === 0 && !event.buttons) cell = startCell;
+      }
+      pendingClick = null;
+    }
     let data;
     if (changed >= 0) {
       if (!buttonMasks[changed]) return;
@@ -70,14 +83,15 @@ function bindTerminalInput(term, host, screenElement, zoom) {
         term.focus();
         screenElement.setPointerCapture(event.pointerId);
         capturedPointer = event.pointerId;
+        if (changed === 0 && event.buttons === 1) pendingClick = { x: event.clientX, y: event.clientY, cell };
       }
       if (event.pointerId !== capturedPointer) return;
-      data = reportMouse(event, buttonCodes[changed], release);
+      data = reportMouse(event, buttonCodes[changed], release, cell);
       lastMotion = '';
     } else {
       if (event.buttons && event.pointerId !== capturedPointer) return;
       const held = buttonMasks.findIndex(bit => event.buttons & bit);
-      data = reportMouse(event, 32 | (buttonCodes[held] ?? 3));
+      data = reportMouse(event, 32 | (buttonCodes[held] ?? 3), false, cell);
       if (data === lastMotion) return;
       lastMotion = data;
     }
