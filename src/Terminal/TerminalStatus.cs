@@ -64,7 +64,8 @@ internal sealed partial class TerminalHost
         try
         {
             using var proc = Process.GetProcessById(pid);
-            if (proc.HasExited || !string.Equals(proc.ProcessName, "node", StringComparison.OrdinalIgnoreCase))
+            // 旧 PID 可能已分配给受保护的系统进程，先用进程名排除它，再查询退出状态。
+            if (!string.Equals(proc.ProcessName, "node", StringComparison.OrdinalIgnoreCase) || proc.HasExited)
                 return false;
             var actualStartUtc = proc.StartTime.ToUniversalTime();
             if (procStartMs is { } expectedMs)
@@ -155,7 +156,7 @@ internal sealed partial class TerminalHost
         }
     }
 
-    private bool ScanExternalTerms(bool force = false)
+    private bool ScanExternalTerms(bool force, string? sessionFile = null)
     {
         var now = DateTime.UtcNow;
         if (!force && now - _lastExternalScanUtc < TimeSpan.FromSeconds(4)) return _externalScanComplete;
@@ -166,6 +167,8 @@ internal sealed partial class TerminalHost
         var tracked = _windows.Values.Concat(_closing).Select(w => w.Tag).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var next = new Dictionary<string, List<ExternalTermInfo>>(StringComparer.OrdinalIgnoreCase);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var complete = true;
+        var targetVerified = true;
         try
         {
             foreach (var info in new DirectoryInfo(TermsDir).EnumerateFiles("*.wt.json"))
@@ -182,7 +185,19 @@ internal sealed partial class TerminalHost
                     _termFileCache[path] = cached;
                 }
                 if (cached.KnownDead || cached.Status is not { Pid: int pid, File: string file } live) continue;
-                if (!IsVerifiedPiNodeProcess(pid, live.ProcStartMs, info.LastWriteTimeUtc))
+                bool verified;
+                try
+                {
+                    verified = IsVerifiedPiNodeProcess(pid, live.ProcStartMs, info.LastWriteTimeUtc);
+                }
+                catch (Win32Exception)
+                {
+                    // 无法核实的进程仍可能在写入。保留全量操作的保护，仅允许打开无关会话。
+                    complete = false;
+                    if (string.Equals(file, sessionFile, StringComparison.OrdinalIgnoreCase)) targetVerified = false;
+                    continue;
+                }
+                if (!verified)
                 {
                     _termFileCache[path] = cached with { KnownDead = true };
                     continue;
@@ -201,8 +216,8 @@ internal sealed partial class TerminalHost
         foreach (var pair in next) _externalByFile.Add(pair.Key, pair.Value);
         foreach (var path in _termFileCache.Keys.Where(p => !seen.Contains(p)).ToArray()) _termFileCache.Remove(path);
         _lastExternalScanUtc = now;
-        _externalScanComplete = true;
-        return true;
+        _externalScanComplete = complete;
+        return sessionFile is null ? complete : targetVerified;
     }
 
     private void CheckDuplicates()
@@ -295,7 +310,7 @@ internal sealed partial class TerminalHost
     /// 先列出当前占用者，收到用户确认后只通知对话框中展示的终端退出。
     public ExternalTakeoverResult RevalidateExternalsBeforeOpen(string sessionFile, IReadOnlyList<ExternalTermInfo>? confirmed = null)
     {
-        if (!ScanExternalTerms(force: true)) return ExternalTakeoverResult.UnknownError;
+        if (!ScanExternalTerms(force: true, sessionFile)) return ExternalTakeoverResult.UnknownError;
         if (!_externalByFile.TryGetValue(sessionFile, out var list)) return ExternalTakeoverResult.Clear;
         if (File.Exists(DetachedPath)) return ExternalTakeoverResult.HasLiveWindow;
         var owned = ReadOtherLiveHostTags();
@@ -306,7 +321,7 @@ internal sealed partial class TerminalHost
             && shown.ProcStartMs == current.ProcStartMs && shown.WorkingSince == current.WorkingSince)))
             return ExternalTakeoverResult.UnknownError;
         if (list.Any(e => !RequestExternalShutdown(e, onlyIfIdle: e.WorkingSince is null))) return ExternalTakeoverResult.KillFailed;
-        if (!ScanExternalTerms(force: true) || _externalByFile.ContainsKey(sessionFile)) return ExternalTakeoverResult.UnknownError;
+        if (!ScanExternalTerms(force: true, sessionFile) || _externalByFile.ContainsKey(sessionFile)) return ExternalTakeoverResult.UnknownError;
         return ExternalTakeoverResult.Clear;
     }
 }
